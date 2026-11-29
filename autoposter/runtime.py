@@ -10,8 +10,8 @@ from .storage import worker_lock
 def validate_settings(app, settings):
     from .music import validate_config
     validate_config(settings)
-    if settings.get("approval_required") is not True:
-        raise ValueError("approval_required must remain true")
+    if not isinstance(settings.get("approval_required"), bool):
+        raise ValueError("approval_required must be a boolean")
     for name in ("brand", "audience", "niche", "generation_time_ist"):
         if not isinstance(settings.get(name), str) or not settings[name].strip():
             raise ValueError(f"Missing setting: {name}")
@@ -21,6 +21,9 @@ def validate_settings(app, settings):
     if not settings.get("slots") or set(settings["slots"]) - {"afternoon", "evening"}:
         raise ValueError("Configure afternoon/evening slots")
     app.configured_platforms(settings)
+    paused = settings.get("paused_platforms", [])
+    if not isinstance(paused, list) or any(p not in ("fb", "ig", "threads") for p in paused):
+        raise ValueError("Invalid paused_platforms setting")
 
 
 def cycle(app, action="auto", now=None):
@@ -133,6 +136,8 @@ def run_worker(app):
                 if time.monotonic() >= next_health:
                     next_health = time.monotonic() + 21600
                     telegram_bot_daemon.check_meta_token_health()
+                    from .health import threads_health
+                    threads_health(app)
             except Exception as exc:
                 app.state_store().event("worker_error", {"error_type": type(exc).__name__})
                 print(f"Worker error: {type(exc).__name__}", flush=True)

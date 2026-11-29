@@ -7,7 +7,6 @@ import shutil
 import subprocess
 import tempfile
 from urllib.parse import urlparse, unquote
-from PIL import Image, ImageDraw
 
 MAX_AUDIO_BYTES = 32 * 1024 * 1024
 MAX_VIDEO_BYTES = 48 * 1024 * 1024
@@ -81,30 +80,6 @@ def local_manifest(root, entry):
     return {"path": video["path"], "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
-def credit_image(app, track, destination, width, height):
-    image = Image.new("RGB", (width, height), (16, 24, 39))
-    draw = ImageDraw.Draw(image)
-    lines = ["MUSIC CREDITS", track["title"], track["artist"], "incompetech.com",
-             track["license"], track["license_url"], "Excerpt with fades; paired with original slides."]
-    size = max(12, width // 27)
-    font = app.font(size, bold=False)
-    rendered = []
-    for text in lines:
-        line = ""
-        for character in text:
-            if draw.textlength(line + character, font=font) > width - width // 8 and line:
-                rendered.append(line.rstrip())
-                line = character.lstrip()
-            else:
-                line += character
-        rendered.append(line)
-    y = max(20, (height - len(rendered) * size * 2) // 2)
-    for line in rendered:
-        draw.text(((width - draw.textlength(line, font=font)) / 2, y), line, fill=(237, 242, 250), font=font)
-        y += size * 2
-    image.save(destination, "JPEG", quality=92)
-
-
 def render(app, entry, settings, *, audio_path=None, dimensions=(1080, 1920), slide_seconds=None):
     """Original carousel art is retained and padded, never cropped into portrait."""
     from .review import local_manifest as image_manifest
@@ -121,18 +96,13 @@ def render(app, entry, settings, *, audio_path=None, dimensions=(1080, 1920), sl
     audio = Path(audio_path) if audio_path is not None else (audio_file(app, track) if track else None)
     if audio is not None and not track:
         raise ValueError("Embedded audio requires its track and attribution metadata")
-    credit_seconds = 6 if track else 0
-    duration = len(images) * seconds + credit_seconds
+    duration = len(images) * seconds
     app.IMAGE_DIR.mkdir(parents=True, exist_ok=True)
     app.STATE.parent.mkdir(parents=True, exist_ok=True)
     destination = app.IMAGE_DIR / f"{entry['date']}-v{int(entry['revision'])}-music.mp4"
     with tempfile.TemporaryDirectory(prefix="video-", dir=app.STATE.parent) as temporary:
         directory = Path(temporary)
         frames = [(app.ROOT / "docs" / image["path"], seconds) for image in images]
-        if track:
-            credits = directory / "credits.jpg"
-            credit_image(app, track, credits, width, height)
-            frames.append((credits, credit_seconds))
         concat = directory / "frames.txt"
         lines = []
         for path, frame_duration in frames + [(frames[-1][0], 0)]:
@@ -172,4 +142,4 @@ def render(app, entry, settings, *, audio_path=None, dimensions=(1080, 1920), sl
     return {"path": destination.relative_to(app.ROOT / "docs").as_posix(),
             "sha256": hashlib.sha256(destination.read_bytes()).hexdigest(), "duration_seconds": duration,
             "width": width, "height": height, "audio_sha256": hashlib.sha256(audio.read_bytes()).hexdigest() if audio else None,
-            "attribution_embedded": bool(track)}
+            "attribution_location": "description" if track else None}

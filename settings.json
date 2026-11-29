@@ -22,8 +22,8 @@
   "publish_time_ist": "14:00",
   "publish_time_afternoon_ist": "14:00",
   "publish_time_evening_ist": "20:00",
-  "approval_required": true,
-  "music": {"enabled": true, "mode": "video", "slide_seconds": 7},
+  "approval_required": false,
+  "music": {"enabled": true, "mode": "video", "selection": "ai", "slide_seconds": 7},
   "publishing_enabled": true,
   "content_style": "Engaging, authentic, visually rich; specific and practical, not generic filler; culturally celebratory and deeply inspiring",
   "max_post_age_hours": 48,
@@ -33,5 +33,8 @@
   "use_live_web_feed": true,
   "content_policy_version": 3,
   "renderer": "chromium",
-  "artwork_policy": "original_layout_with_illustrative_stock"
+  "artwork_policy": "original_layout_with_illustrative_stock",
+  "paused_platforms": [
+    "threads"
+  ]
 }

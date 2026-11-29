@@ -58,7 +58,7 @@ def validate_slides(item, slot):
     return item
 
 
-def generate(prompt, slot, getenv, validator, record):
+def generate(prompt, slot, getenv, validator, record, *, require_slides=True):
     """Only validated candidates can win. Fallback avoids billing all providers each time."""
     providers = [x.strip() for x in (getenv("AI_PROVIDER_ORDER") or "gemini,groq").split(",")]
     failures = []
@@ -98,7 +98,9 @@ def generate(prompt, slot, getenv, validator, record):
                     raw = body["choices"][0]["message"]["content"]
                     usage = body.get("usage", {})
                 item = json.loads(raw)
-                if not isinstance(item, dict) or not isinstance(item.get("slides"), list) or len(item["slides"]) != 6:
+                if not isinstance(item, dict):
+                    raise RuntimeError("Provider must return a JSON object")
+                if require_slides and (not isinstance(item.get("slides"), list) or len(item["slides"]) != 6):
                     raise RuntimeError("Provider must return six complete slides")
                 item = validator(copy.deepcopy(item))
                 record("ai_usage", {"provider": provider, "model": model, "usage": usage,

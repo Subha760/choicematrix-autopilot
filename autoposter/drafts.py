@@ -43,4 +43,6 @@ def edit_caption(app, posts, key, platform, text, settings, now):
         app.write_json(app.STATE, posts)
         raise
     app.write_json(app.STATE, posts)
-    return True, f"Caption updated in revision {candidate['revision']}. Review the new preview and approve again."
+    return True, (f"Caption updated in revision {candidate['revision']}. " +
+                  ("The new revision is scheduled automatically." if settings.get("approval_required") is False
+                   else "Review the new preview and approve again."))

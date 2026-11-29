@@ -47,7 +47,7 @@ def digest(entry):
             "asset_manifest", "captions", "enabled_platforms", "publish_time_ist", "manifest_version",
             "design_mode", "theme_name", "photo_credits", "publish_targets")
     # Older image-only approvals keep their fingerprint until explicitly edited.
-    keys += tuple(key for key in ("music", "video", "media_format") if key in entry)
+    keys += tuple(key for key in ("music", "video", "media_format", "music_description_credit", "approval_mode") if key in entry)
     return hashlib.sha256(json.dumps({key: entry.get(key) for key in keys},
                          sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
 
@@ -64,6 +64,8 @@ def prepare(root, entry, platforms, targets):
                                   else caption[:496].rstrip() + "..." for p in platforms})
     if set(entry["captions"]) != set(platforms):
         raise ValueError("Captions must match the enabled platforms")
+    from .music import apply_description_credit
+    apply_description_credit(entry)
     for platform, text in entry["captions"].items():
         if not isinstance(text, str) or not text.strip() or len(text) > (500 if platform == "threads" else 2200):
             raise ValueError("Invalid platform caption")
@@ -77,8 +79,12 @@ def verify_video(root, entry):
         actual = video_manifest(root, entry)
         if actual["sha256"] != entry["video"].get("sha256"):
             raise ValueError("Video changed; generate and review it again")
-        if (entry.get("music") or {}).get("track") and not entry["video"].get("attribution_embedded"):
-            raise ValueError("Music video is missing attribution")
+        from .music import description_credit
+        credit = description_credit(entry)
+        if credit and any(not text.endswith("\n\n" + credit) for text in entry.get("captions", {}).values()):
+            raise ValueError("Music video description is missing attribution")
+        if credit and not entry.get("captions"):
+            raise ValueError("Music video needs descriptions with attribution")
 
 
 def can_replace(entry):
@@ -105,6 +111,8 @@ def result_text(entry):
     for name in entry.get("enabled_platforms", PLATFORMS):
         state = entry.get(name, {})
         line = f"{name.upper()}: {state.get('status', 'not_started')}"
+        if state.get("paused"):
+            line += " (paused by owner)"
         if state.get("status") == "published" and state.get("id"):
             line += f" (ID {state['id']})"
         lines.append(line)

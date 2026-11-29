@@ -82,14 +82,14 @@ def smart_card_fit(photo: Image.Image, W: int, H: int) -> Image.Image:
         from PIL import ImageFilter, ImageEnhance, ImageOps
         pw, ph = photo.size
         current_aspect = pw / ph
-        
+
         if current_aspect >= 1.35:
             return ImageOps.fit(photo, (int(W), int(H)), method=Image.Resampling.LANCZOS, centering=(0.5, 0.08))
-        
+
         bg = ImageOps.fit(photo, (int(W), int(H)), method=Image.Resampling.LANCZOS, centering=(0.5, 0.15))
         bg = bg.filter(ImageFilter.GaussianBlur(radius=24))
         bg = ImageEnhance.Brightness(bg).enhance(0.45)
-        
+
         scale = H / ph
         fg_w = int(pw * scale)
         fg_h = int(ph * scale)
@@ -97,7 +97,7 @@ def smart_card_fit(photo: Image.Image, W: int, H: int) -> Image.Image:
             scale = W / pw
             fg_w = int(pw * scale)
             fg_h = int(ph * scale)
-        
+
         fg = photo.resize((max(1, fg_w), max(1, fg_h)), Image.Resampling.LANCZOS)
         paste_x = (int(W) - fg_w) // 2
         paste_y = (int(H) - fg_h) // 2
@@ -574,7 +574,9 @@ def publication_summary(entry):
 
 
 def eligible_for_publication(entry, settings, now):
-    if settings.get("approval_required") is not True or entry.get("status") not in ("approved", "publishing", "needs_attention"):
+    if not isinstance(settings.get("approval_required"), bool) or entry.get("status") not in ("approved", "publishing", "needs_attention"):
+        return False
+    if settings["approval_required"] and entry.get("approval_mode") == "automatic":
         return False
     if entry.get("manifest_version") != review.MANIFEST_VERSION or not entry.get("preview_delivered"):
         return False
@@ -1151,10 +1153,15 @@ def send_preview(post, settings):
     images = post.get("images") or [post["image"]]
     prepare_review(post, settings)
     post.update(preview_delivered=False, review_message_id=None)
+    automatic = settings.get("approval_required") is False
+    if automatic:
+        post["approval_mode"] = "automatic"
+    else:
+        post.pop("approval_mode", None)
     if post.get("media_format") == "video":
         with (ROOT / "docs" / post["video"]["path"]).open("rb") as stream:
             delivered = telegram("sendVideo", {"chat_id": chat, "supports_streaming": "true",
-                "caption": "DRAFT VIDEO — listen to the soundtrack and review the credits before approval."},
+                "caption": "VIDEO PREVIEW — soundtrack attached; music credits are in the post description."},
                 {"video": stream})
         if not isinstance(delivered, dict) or not delivered.get("message_id"):
             raise RuntimeError("Video preview was not acknowledged")
@@ -1164,20 +1171,28 @@ def send_preview(post, settings):
                      for i, path in enumerate(images)}
             delivered = telegram("sendMediaGroup", {"chat_id": chat,
                 "media": json.dumps([{"type": "photo", "media": f"attach://photo{i}"} for i in range(len(images))])}, files)
-            if not isinstance(delivered, list) or len(delivered) != len(images):
+            if (not isinstance(delivered, list) or len(delivered) != len(images)
+                    or any(not isinstance(item, dict) or not item.get("message_id") for item in delivered)):
                 raise RuntimeError("Incomplete carousel preview delivery")
     else:
         with (ROOT / "docs" / images[0]).open("rb") as stream:
-            telegram("sendPhoto", {"chat_id": chat, "caption": f"DRAFT {post['date']} r{post['revision']}"}, {"photo": stream})
+            delivered = telegram("sendPhoto", {"chat_id": chat, "caption": f"DRAFT {post['date']} r{post['revision']}"}, {"photo": stream})
+        if not isinstance(delivered, dict) or not delivered.get("message_id"):
+            raise RuntimeError("Photo preview was not acknowledged")
     from autoposter.music import preview_text
     full_text = (f"{post['date']} | revision {post['revision']} | {post.get('language', 'English')}\n"
         f"{post['title']}\n\n{post['caption']}\n\nScheduled: {post.get('publish_time_ist', '14:00')} IST\n"
-        "Review every slide and the exact platform captions below. Use the revision-specific buttons."
+        + ("Automatic publishing enabled. This revision will publish on schedule; Reject stops it." if automatic else
+         "Review every slide and the exact platform captions below. Use the revision-specific buttons.")
         + ("\nPublishing format: Instagram Reel / Facebook and Threads video. Original slides remain available." if post.get("media_format") == "video" else "")
         + preview_text(post.get("music")))
+    if settings.get("paused_platforms"):
+        full_text += "\nPaused by owner: " + ", ".join(settings["paused_platforms"])
     for platform, caption in post["captions"].items():
         if caption != post["caption"]:
-            telegram("sendMessage", {"chat_id": chat, "text": f"Exact {platform.upper()} caption:\n{caption}"})
+            delivered = telegram("sendMessage", {"chat_id": chat, "text": f"Exact {platform.upper()} caption:\n{caption}"})
+            if not isinstance(delivered, dict) or not delivered.get("message_id"):
+                raise RuntimeError("Exact caption preview was not acknowledged")
     keyboard = {"inline_keyboard": [
         [{"text": "Approve", "callback_data": review.callback("approve", post)},
          {"text": "Reject", "callback_data": review.callback("reject", post)}],
@@ -1190,6 +1205,9 @@ def send_preview(post, settings):
         raise RuntimeError("Missing review message acknowledgement")
     post.update(preview_delivered=True, review_message_id=response["message_id"], review_chat_id=str(chat),
                 preview_hash=approval_digest(post), status="pending", approved_at=None, approval_hash=None)
+    if automatic:
+        review.approve(ROOT, post, datetime.now(timezone.utc), post_is_stale(post, settings, datetime.now(IST)))
+        state_store().event("auto_authorized", {"post": post["date"], "revision": post["revision"]})
 
 
 
@@ -1324,8 +1342,8 @@ def graph_request(method, url, token, data=None):
 
 def process_publications(posts, settings, now):
     with worker_lock(STATE.parent):
-        if settings.get("approval_required") is not True:
-            raise RuntimeError("Approval gate disabled: refusing publication")
+        if not isinstance(settings.get("approval_required"), bool):
+            raise RuntimeError("Publishing mode is not configured")
         if not settings.get("publishing_enabled", False):
             return
         if getenv("ALLOW_LOCAL_PUBLISH").lower() != "true" or getenv("GITHUB_ACTIONS").lower() == "true":
@@ -1333,8 +1351,9 @@ def process_publications(posts, settings, now):
         if read_json(STATE, {}) != posts:
             raise RuntimeError("Stale state snapshot; reload before publishing")
         publishers = {"fb": fb_publish, "ig": ig_publish, "threads": threads_publish}
+        paused = set(settings.get("paused_platforms", []))
         for key, entry in sorted(posts.items()):
-            if entry.get("status") not in ("approved", "publishing") and not (entry.get("status") == "needs_attention" and any(entry.get(p, {}).get("status") == "retry_pending" for p in entry.get("enabled_platforms", []))):
+            if entry.get("status") not in ("approved", "publishing") and not (entry.get("status") == "needs_attention" and any(entry.get(p, {}).get("status") == "retry_pending" and p not in paused for p in entry.get("enabled_platforms", []))):
                 continue
             try:
                 if not due(entry, settings, now):
@@ -1357,7 +1376,12 @@ def process_publications(posts, settings, now):
             try:
                 for name in entry["enabled_platforms"]:
                     state = entry[name]
-                    if state.get("status") in ("published", "ambiguous", "error", "attempting"):
+                    if name in paused and state.get("status") != "published":
+                        state["paused"] = True
+                        if state.get("status") == "not_started":
+                            state["status"] = "blocked"
+                        continue
+                    if state.get("status") in ("published", "ambiguous", "error", "attempting", "blocked"):
                         continue
                     try:
                         if state.get("status") == "retry_pending" and now < datetime.fromisoformat(state["retry_at"]):
@@ -1382,7 +1406,8 @@ def process_publications(posts, settings, now):
                 statuses = [entry[p]["status"] for p in entry["enabled_platforms"]]
                 if all(value == "published" for value in statuses):
                     entry["status"] = "published"
-                elif any(value in ("ambiguous", "error", "attempting") for value in statuses):
+                elif any(value in ("ambiguous", "error", "attempting", "blocked") for value in statuses) or any(
+                        name in paused and entry[name].get("status") != "published" for name in entry["enabled_platforms"]):
                     entry["status"] = "needs_attention"
                 write_json(STATE, posts)
                 if entry["status"] in ("published", "needs_attention"):

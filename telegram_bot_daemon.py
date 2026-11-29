@@ -119,7 +119,7 @@ def recreate_and_send_post(posts=None, approver_name='Owner', target_key=None, t
         return False, 'Cannot regenerate a post with publication attempts.'
     settings = read_json(ROOT / 'settings.json', {})
     entry = autopilot.create_post(target_key, settings, posts, int((previous or {}).get('revision', 0)) + 1, slot)
-    return True, f'New pending draft r{entry["revision"]}; review its new buttons.'
+    return True, f'New revision r{entry["revision"]}: {entry["status"]}. See its latest preview.'
 
 
 def switch_theme_and_send_post(posts=None, approver_name='Owner', target_key=None, target_slot=None, mode=None):
@@ -153,7 +153,7 @@ def switch_theme_and_send_post(posts=None, approver_name='Owner', target_key=Non
         write_json(STATE, posts)
         raise
     write_json(STATE, posts)
-    return True, f'Theme changed to {ARCHETYPE_LABELS[new_mode]}; new approval required.'
+    return True, f'Theme changed to {ARCHETYPE_LABELS[new_mode]}; revision {candidate["revision"]}: {candidate["status"]}.'
 
 
 def create_custom_topic_post(topic_text, slot=None, approver_name='Owner', posts=None):
@@ -241,6 +241,9 @@ def dispatch_update(update, posts, settings, now=None):
             return
         elif normalized in ('token', '/token'):
             _, detail = check_meta_token_health(force=True)
+            from autoposter.health import threads_health
+            _, threads_detail = threads_health(autopilot, force=True)
+            detail += "\n" + threads_detail
             tg_api('sendMessage', {'chat_id': owner, 'text': detail})
             return
         elif text.startswith('/topic '):

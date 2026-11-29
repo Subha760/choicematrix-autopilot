@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import unittest
@@ -9,7 +10,7 @@ import wave
 
 import test_autopilot as fixtures
 import telegram_bot_daemon as daemon
-from autoposter import music, video, platforms
+from autoposter import music, video, platforms, review
 from PIL import Image
 
 app, SETTINGS, NOW = fixtures.app, fixtures.SETTINGS, fixtures.NOW
@@ -125,12 +126,12 @@ class MusicVideoTests(unittest.TestCase):
         entry["music"]["track"]["id"] = "carefree"
         self.assertFalse(app.eligible_for_publication(entry, SETTINGS, NOW))
 
-    def test_missing_video_or_credit_cannot_be_approved(self):
+    def test_missing_video_or_description_credit_cannot_be_approved(self):
         entry = self.movie("pending")
-        entry["video"]["attribution_embedded"] = False
+        entry["captions"]["ig"] = "Missing attribution"
         with self.assertRaises(ValueError):
-            app.prepare_review(entry, SETTINGS)
-        entry["video"]["attribution_embedded"] = True
+            review.verify_video(app.ROOT, entry)
+        app.prepare_review(entry, SETTINGS)
         (app.ROOT / "docs/posts/clip.mp4").unlink()
         with self.assertRaises(FileNotFoundError):
             app.prepare_review(entry, SETTINGS)
@@ -145,9 +146,9 @@ class MusicVideoTests(unittest.TestCase):
 
     def test_complete_video_is_reviewed_before_images_and_buttons(self):
         entry = self.movie("pending")
-        with patch.object(app, "telegram", side_effect=[{"message_id": 1}, {"message_id": 2}, {"message_id": 3}]) as api:
+        with patch.object(app, "telegram", return_value={"message_id": 3}) as api:
             app.send_preview(entry, SETTINGS)
-        self.assertEqual([c.args[0] for c in api.call_args_list], ["sendVideo", "sendPhoto", "sendMessage"])
+        self.assertEqual([c.args[0] for c in api.call_args_list], ["sendVideo", "sendPhoto", "sendMessage", "sendMessage", "sendMessage"])
         text = api.call_args.args[1]["text"]
         self.assertIn("soundtrack", text)
         self.assertIn("Shiny Tech", text)
@@ -194,6 +195,27 @@ class MusicVideoTests(unittest.TestCase):
         self.assertEqual(request.call_args_list[0].args[3]["media_type"], "VIDEO")
         self.assertEqual(entry["threads"]["id"], "video")
 
+    def test_paused_threads_stays_blocked_for_a_music_video(self):
+        entry = self.movie()
+        settings = dict(SETTINGS, platforms=["fb", "ig", "threads"], paused_platforms=["threads"])
+        entry["captions"]["threads"] = entry["caption"][:500]
+        app.prepare_review(entry, settings)
+        entry["approval_hash"] = app.approval_digest(entry)
+        posts = {entry["date"]: entry}
+        app.write_json(app.STATE, posts)
+        def publish(name, identifier):
+            return lambda e: e[name].update(status="published", id=identifier)
+        with patch.object(app, "check_image_ready", return_value=True), patch.object(app, "check_video_ready", return_value=True), \
+             patch.object(app, "fb_publish", side_effect=publish("fb", "fb-video")), \
+             patch.object(app, "ig_publish", side_effect=publish("ig", "ig-video")), \
+             patch.object(app, "threads_publish") as threads, patch.object(app, "safe_notify"):
+            app.process_publications(posts, settings, NOW)
+        threads.assert_not_called()
+        self.assertEqual(entry["threads"]["status"], "blocked")
+        self.assertEqual(entry["fb"]["id"], "fb-video")
+        with app.state_store().connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM attempts WHERE platform='threads'").fetchone()[0], 0)
+
     def test_stale_or_unauthorized_music_reply_cannot_change_a_post(self):
         entry = self.movie("pending")
         for sender, reply in ((777, 91), (1234, 1), (1234, None)):
@@ -221,11 +243,12 @@ class MusicVideoTests(unittest.TestCase):
         self.assertIsNone(saved["approval_hash"])
         self.assertEqual(saved["status"], "needs_review")
 
-    def test_real_ffmpeg_render_contains_h264_aac_and_full_attribution(self):
+    def test_real_ffmpeg_render_contains_audio_without_credit_frames_or_artwork_changes(self):
         self.assertTrue(video.tools_available(), "FFmpeg/FFprobe are required for video tests")
         entry = self.example("pending")
         Image.new("RGB", (360, 450), (35, 100, 130)).save(app.ROOT / "docs" / entry["image"], "JPEG")
         entry["music"] = self.selection()
+        original = (app.ROOT / "docs" / entry["image"]).read_bytes()
         audio = app.STATE.parent / "test.wav"
         audio.parent.mkdir(parents=True, exist_ok=True)
         with wave.open(str(audio), "wb") as stream:
@@ -233,11 +256,134 @@ class MusicVideoTests(unittest.TestCase):
             stream.writeframes(b"\0\0" * 48000)
         result = video.render(app, entry, VIDEO_SETTINGS, audio_path=audio, dimensions=(180, 320), slide_seconds=0.5)
         metadata = video.probe(app.ROOT / "docs" / result["path"])
-        self.assertTrue(result["attribution_embedded"])
-        self.assertAlmostEqual(float(metadata["format"]["duration"]), 6.5, delta=0.5)
+        self.assertEqual(result["attribution_location"], "description")
+        self.assertAlmostEqual(float(metadata["format"]["duration"]), 0.5, delta=0.15)
+        self.assertEqual(original, (app.ROOT / "docs" / entry["image"]).read_bytes())
         self.assertEqual({s["codec_name"] for s in metadata["streams"]}, {"h264", "aac"})
         entry["video"] = result
         self.assertEqual(video.local_manifest(app.ROOT, entry)["sha256"], result["sha256"])
+
+    def test_description_credits_survive_caption_edits_track_changes_and_removal(self):
+        entry = self.movie("pending")
+        credit = music.description_credit(entry)
+        for platform in entry["captions"]:
+            self.assertTrue(entry["captions"][platform].endswith(credit))
+        app.prepare_review(entry, SETTINGS)
+        self.assertEqual(entry["captions"]["ig"].count("Music: Shiny Tech"), 1)
+        entry["captions"]["ig"] = "Owner edited this caption"
+        app.prepare_review(entry, SETTINGS)
+        self.assertTrue(entry["captions"]["ig"].startswith("Owner edited this caption\n\nMusic:"))
+        entry["music"]["track"] = next(t for t in music.load_catalog(app.ROOT) if t["id"] == "carefree")
+        app.prepare_review(entry, SETTINGS)
+        self.assertNotIn("Shiny Tech", entry["captions"]["ig"])
+        self.assertIn("Music: Carefree", entry["captions"]["ig"])
+        entry["music"] = music.no_music()
+        app.prepare_review(entry, SETTINGS)
+        self.assertEqual(entry["captions"]["ig"], "Owner edited this caption")
+
+    def test_threads_reserves_space_for_complete_license_and_source(self):
+        entry = self.movie("pending")
+        entry["captions"]["threads"] = "A" * 500
+        app.prepare_review(entry, dict(SETTINGS, platforms=["fb", "ig", "threads"]))
+        text = entry["captions"]["threads"]
+        self.assertLessEqual(len(text), 500)
+        self.assertIn("https://creativecommons.org/licenses/by/4.0/", text)
+        self.assertIn(entry["music"]["track"]["source_url"], text)
+        self.assertIn("Excerpt, volume adjusted and faded.", text)
+
+    def test_ai_selection_uses_existing_provider_fallback_and_rejects_invented_tracks(self):
+        entry = self.example("pending")
+        entry["category"] = "Technology"
+        settings = dict(VIDEO_SETTINGS, music=dict(VIDEO_SETTINGS["music"], selection="ai"))
+        bad = Mock(status_code=200)
+        bad.json.return_value = {"candidates": [{"content": {"parts": [{"text": json.dumps(
+            {"track_id": "unlicensed-hit-song", "reason": "Trending"})}]}}]}
+        good = Mock(status_code=200)
+        good.json.return_value = {"choices": [{"message": {"content": json.dumps(
+            {"track_id": "shiny-tech", "reason": "Electronic texture suits this technology topic."})}}], "usage": {"total_tokens": 45}}
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "fake", "GROQ_API_KEY": "fake", "AI_PROVIDER_ORDER": "gemini,groq"}), \
+             patch("autoposter.content.requests.post", side_effect=[bad, bad, good]) as request, \
+             patch("autoposter.content.time.sleep"):
+            selected = music.select_music(app.ROOT, entry, {}, settings, app=app)
+        self.assertEqual(selected["track"]["id"], "shiny-tech")
+        self.assertTrue(selected["reason"].startswith("AI selected:"))
+        self.assertEqual(request.call_count, 3)
+        self.assertIn("api.groq.com", request.call_args.args[0])
+        with app.state_store().connect() as db:
+            rows = db.execute("SELECT detail FROM events WHERE kind='ai_usage'").fetchall()
+        self.assertTrue(any('music_selection' in row[0] for row in rows))
+
+    def test_ai_cannot_invent_download_urls_or_override_catalog(self):
+        tracks = music.load_catalog(app.ROOT)
+        invalid = {"track_id": "shiny-tech", "reason": "Fits the post", "audio_url": "https://example.com/song.mp3"}
+        def generate(prompt, slot, getenv, validator, record, **options):
+            return validator(invalid)
+        with patch("autoposter.content.generate", side_effect=generate):
+            with self.assertRaises(ValueError):
+                music.ai_choice(app, self.example("pending"), {}, tracks)
+
+    def test_ai_failure_stops_draft_instead_of_silently_choosing_random_music(self):
+        settings = dict(VIDEO_SETTINGS, music=dict(VIDEO_SETTINGS["music"], selection="ai"))
+        with self.assertRaises(RuntimeError):
+            music.select_music(app.ROOT, self.example("pending"), {}, settings, app=app)
+
+    def test_automatic_mode_authorizes_complete_preview_without_owner_click(self):
+        entry = self.movie("pending")
+        settings = dict(SETTINGS, approval_required=False)
+        clock = Mock(wraps=app.datetime)
+        clock.now.return_value = NOW
+        with patch.object(app, "datetime", clock), patch.object(app, "telegram", return_value={"message_id": 123}):
+            app.send_preview(entry, settings)
+        self.assertEqual(entry["status"], "approved")
+        self.assertEqual(entry["approval_mode"], "automatic")
+        self.assertTrue(app.eligible_for_publication(entry, settings, NOW))
+        self.assertFalse(app.eligible_for_publication(entry, SETTINGS, NOW))
+        entry["captions"]["ig"] += "changed"
+        self.assertFalse(app.eligible_for_publication(entry, settings, NOW))
+
+    def test_automatic_mode_still_requires_successful_media_delivery(self):
+        entry = self.movie("pending")
+        with patch.object(app, "telegram", return_value={}):
+            with self.assertRaises(RuntimeError):
+                app.send_preview(entry, dict(SETTINGS, approval_required=False))
+        self.assertFalse(entry["preview_delivered"])
+        self.assertFalse(entry["approval_hash"])
+
+    def test_automatic_mode_cannot_skip_exact_description_delivery(self):
+        entry = self.movie("pending")
+        with patch.object(app, "telegram", side_effect=[{"message_id": 1}, {"message_id": 2}, {}]):
+            with self.assertRaises(RuntimeError):
+                app.send_preview(entry, dict(SETTINGS, approval_required=False))
+        self.assertFalse(entry["preview_delivered"])
+        self.assertFalse(entry["approval_hash"])
+
+    def test_automatic_video_publishes_once_at_schedule_and_can_be_rejected(self):
+        entry = self.movie("pending")
+        settings = dict(SETTINGS, approval_required=False)
+        clock = Mock(wraps=app.datetime)
+        clock.now.return_value = NOW
+        with patch.object(app, "datetime", clock), patch.object(app, "telegram", return_value={"message_id": 123}):
+            app.send_preview(entry, settings)
+        posts = {entry["date"]: entry}
+        app.write_json(app.STATE, posts)
+        def publish(name):
+            return lambda e: e[name].update(status="published", id=name + "-video")
+        with patch.object(app, "check_image_ready", return_value=True), patch.object(app, "check_video_ready", return_value=True), \
+             patch.object(app, "fb_publish", side_effect=publish("fb")) as fb, \
+             patch.object(app, "ig_publish", side_effect=publish("ig")) as ig, patch.object(app, "safe_notify"):
+            app.process_publications(posts, settings, NOW.replace(hour=18))
+            fb.assert_not_called()
+            app.process_publications(posts, settings, NOW)
+            app.process_publications(posts, settings, NOW)
+            self.assertEqual(fb.call_count, 1)
+            self.assertEqual(ig.call_count, 1)
+        entry = self.movie("pending")
+        with patch.object(app, "datetime", clock), patch.object(app, "telegram", return_value={"message_id": 125}):
+            app.send_preview(entry, settings)
+        posts = {entry["date"]: entry}
+        ok, _ = daemon.reject_pending_post(posts, target_key=entry["date"])
+        self.assertTrue(ok)
+        self.assertFalse(app.eligible_for_publication(entry, settings, NOW))
 
 
 if __name__ == "__main__":
