@@ -165,7 +165,7 @@ def apply_description_credit(entry):
         entry["music_description_credit"] = credit
 
 
-def prepare_media(app, entry, posts, settings):
+def prepare_media(app, entry, posts, settings, *, checkpoint=None):
     config = validate_config(settings)
     if not config.get("enabled", False):
         entry.pop("video", None)
@@ -176,6 +176,8 @@ def prepare_media(app, entry, posts, settings):
         return
     if "music" not in entry:
         entry["music"] = select_music(app.ROOT, entry, posts, settings, app=app)
+        if checkpoint:
+            checkpoint()
     if config.get("mode") == "video":
         from .video import render
         entry["media_format"] = "video"

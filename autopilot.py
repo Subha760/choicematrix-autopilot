@@ -616,7 +616,7 @@ def post_is_stale(entry, settings, now):
 
 def expire_old_posts(posts, settings, now):
     for entry in posts.values():
-        if entry.get("status") in ("pending", "approved", "needs_review", "preview_failed") and review.can_replace(entry) and post_is_stale(entry, settings, now):
+        if entry.get("status") in ("pending", "approved", "needs_review", "preview_failed", "preparing_media") and review.can_replace(entry) and post_is_stale(entry, settings, now):
             entry["status"] = "expired"
             entry["approved_at"] = None
             entry["approval_hash"] = None
@@ -1104,17 +1104,33 @@ def create_post(date_key, settings, posts, revision=1, slot=None, custom_topic=N
         created_at=datetime.now(timezone.utc).isoformat())
     for platform in review.PLATFORMS:
         entry[platform] = {"status": "not_started", "id": None, "container": None}
-    from autoposter.music import prepare_media
-    import sys
-    prepare_media(sys.modules[__name__], entry, posts, settings)
     prepare_review(entry, settings)
+    entry["status"] = "preparing_media"
     posts[date_key] = entry
     write_json(STATE, posts)
+    return resume_post(entry, posts, settings)
+
+
+def resume_post(entry, posts, settings):
+    """Retry media/preview work without buying new copy or changing its artwork."""
+    if entry.get("status") not in ("preparing_media", "preview_failed") or not review.can_replace(entry):
+        raise ValueError("Only unfinished drafts without publication history may resume")
+    if review.local_manifest(ROOT, entry) != entry.get("asset_manifest"):
+        raise ValueError("Saved draft artwork changed; recreate the draft")
+    if entry["status"] == "preparing_media":
+        from autoposter.music import prepare_media
+        import sys
+        prepare_media(sys.modules[__name__], entry, posts, settings,
+                      checkpoint=lambda: write_json(STATE, posts))
+        prepare_review(entry, settings)
+        entry["status"] = "preview_failed"
+        write_json(STATE, posts)
     try:
         persist_media(entry)
+        entry["status"] = "pending"
         send_preview(entry, settings)
     except Exception:
-        entry.update(status="preview_failed", preview_delivered=False)
+        entry.update(status="preview_failed", preview_delivered=False, approval_hash=None, approved_at=None)
         write_json(STATE, posts)
         raise
     write_json(STATE, posts)
@@ -1198,6 +1214,8 @@ def send_preview(post, settings):
          {"text": "Reject", "callback_data": review.callback("reject", post)}],
         [{"text": "Recreate", "callback_data": review.callback("recreate", post)},
          {"text": "Switch theme", "callback_data": review.callback("theme", post)}]]}
+    if automatic:
+        keyboard["inline_keyboard"][0] = [keyboard["inline_keyboard"][0][1]]
     if len(full_text) > 4000:
         raise ValueError("Review message exceeds Telegram limit")
     response = telegram("sendMessage", {"chat_id": chat, "text": full_text, "reply_markup": json.dumps(keyboard)})

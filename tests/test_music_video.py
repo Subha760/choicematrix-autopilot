@@ -385,6 +385,67 @@ class MusicVideoTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertFalse(app.eligible_for_publication(entry, settings, NOW))
 
+    def test_render_retry_keeps_generated_copy_artwork_and_paid_ai_track_selection(self):
+        entry = self.movie("pending")
+        result = copy.deepcopy(entry["video"])
+        chosen = self.selection()
+        content = {key: entry.get(key) for key in ("title", "subtitle", "caption", "category", "content_type", "source")}
+        posts = {}
+        with patch.object(app, "generated_content", return_value=content) as generate, \
+             patch.object(app, "image_art", return_value=entry["image"]) as artwork, \
+             patch("autoposter.music.select_music", return_value=chosen) as select, \
+             patch("autoposter.video.render", side_effect=[RuntimeError("download unavailable"), result]) as render, \
+             patch.object(app, "persist_media"), patch.object(app, "send_preview"):
+            with self.assertRaises(RuntimeError):
+                app.create_post(entry["date"], VIDEO_SETTINGS, posts)
+            saved = app.read_json(app.STATE, {})
+            unfinished = saved[entry["date"]]
+            self.assertEqual(unfinished["status"], "preparing_media")
+            self.assertEqual(unfinished["music"], chosen)
+            self.assertIsNone(unfinished["approval_hash"])
+            app.resume_post(unfinished, saved, VIDEO_SETTINGS)
+        self.assertEqual(generate.call_count, 1)
+        self.assertEqual(artwork.call_count, 1)
+        self.assertEqual(select.call_count, 1)
+        self.assertEqual(render.call_count, 2)
+        self.assertEqual(unfinished["revision"], 1)
+
+    def test_failed_preview_retry_reuses_finished_video(self):
+        entry = self.movie("preview_failed")
+        with patch("autoposter.video.render") as render, patch("autoposter.music.select_music") as select, \
+             patch.object(app, "persist_media"), patch.object(app, "send_preview"):
+            app.resume_post(entry, {entry["date"]: entry}, VIDEO_SETTINGS)
+        render.assert_not_called()
+        select.assert_not_called()
+
+    def test_resuming_cannot_replay_rejected_or_started_posts(self):
+        entry = self.movie("rejected")
+        with self.assertRaises(ValueError):
+            app.resume_post(entry, {entry["date"]: entry}, VIDEO_SETTINGS)
+        entry["status"] = "preparing_media"
+        entry["fb"]["status"] = "ambiguous"
+        with self.assertRaises(ValueError):
+            app.resume_post(entry, {entry["date"]: entry}, VIDEO_SETTINGS)
+
+    def test_resume_rejects_changed_saved_artwork(self):
+        entry = self.movie("preparing_media")
+        (app.ROOT / "docs" / entry["image"]).write_bytes(b"changed artwork")
+        with patch("autoposter.video.render") as render:
+            with self.assertRaises(ValueError):
+                app.resume_post(entry, {entry["date"]: entry}, VIDEO_SETTINGS)
+        render.assert_not_called()
+
+    def test_automatic_preview_shows_stop_controls_without_an_approval_step(self):
+        entry = self.movie("pending")
+        clock = Mock(wraps=app.datetime)
+        clock.now.return_value = NOW
+        with patch.object(app, "datetime", clock), patch.object(app, "telegram", return_value={"message_id": 123}) as api:
+            app.send_preview(entry, dict(SETTINGS, approval_required=False))
+        keyboard = json.loads(api.call_args.args[1]["reply_markup"])
+        buttons = [button["text"] for row in keyboard["inline_keyboard"] for button in row]
+        self.assertNotIn("Approve", buttons)
+        self.assertIn("Reject", buttons)
+
 
 if __name__ == "__main__":
     unittest.main()

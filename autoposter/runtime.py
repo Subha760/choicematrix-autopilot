@@ -44,16 +44,14 @@ def cycle(app, action="auto", now=None):
             for slot in settings["slots"]:
                 key = f"{today}_{slot}"
                 existing = posts.get(key)
-                if existing and existing.get("status") != "preview_failed":
+                if existing and existing.get("status") not in ("preparing_media", "preview_failed"):
                     continue
                 attempt = attempts.get(key, {"count": 0, "next_after": "1970-01-01T00:00:00+00:00"})
                 if now < datetime.fromisoformat(attempt["next_after"]) or attempt["count"] >= 6:
                     continue
                 try:
                     if existing:
-                        app.persist_media(existing)
-                        app.send_preview(existing, settings)
-                        app.write_json(app.STATE, posts)
+                        app.resume_post(existing, posts, settings)
                     else:
                         app.create_post(key, settings, posts, slot=slot)
                     attempts.pop(key, None)
@@ -84,12 +82,23 @@ def preflight(app, online=False):
         checks["ffmpeg"] = tools_available()
         checks["music_catalog"] = bool(load_catalog(app.ROOT))
     for platform in app.configured_platforms(settings):
+        if platform in settings.get("paused_platforms", []):
+            checks[platform + "_paused"] = True
+            continue
         required = {"fb": ("FB_PAGE_ID", "META_PAGE_TOKEN"), "ig": ("IG_USER_ID", "META_PAGE_TOKEN"),
                     "threads": ("THREADS_USER_ID", "THREADS_ACCESS_TOKEN")}[platform]
         checks[platform + "_credentials"] = all(app.getenv(key) for key in required)
     if online:
         if checks["telegram_credentials"]:
             checks["telegram_polling"] = not bool(app.telegram("getWebhookInfo").get("url"))
+        for platform, key in (("fb", "FB_PAGE_ID"), ("ig", "IG_USER_ID")):
+            if platform not in app.configured_platforms(settings) or platform in settings.get("paused_platforms", []):
+                continue
+            try:
+                response = app.meta_request("GET", app.getenv(key), app.getenv("META_PAGE_TOKEN"), {"fields": "id"})
+                checks[platform + "_account"] = str(response.get("id")) == app.getenv(key)
+            except (RuntimeError, ValueError):
+                checks[platform + "_account"] = False
         for provider, key_name, url, model in (
             ("gemini", "GEMINI_API_KEY", "https://generativelanguage.googleapis.com/v1beta/models", app.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"),
             ("groq", "GROQ_API_KEY", "https://api.groq.com/openai/v1/models", app.getenv("GROQ_MODEL") or "openai/gpt-oss-120b")):
