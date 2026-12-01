@@ -1176,12 +1176,11 @@ def send_preview(post, settings):
         post.pop("approval_mode", None)
     if post.get("media_format") == "video":
         with (ROOT / "docs" / post["video"]["path"]).open("rb") as stream:
-            delivered = telegram("sendVideo", {"chat_id": chat, "supports_streaming": "true",
-                "caption": "VIDEO PREVIEW — soundtrack attached; music credits are in the post description."},
+            delivered = telegram("sendVideo", {"chat_id": chat, "supports_streaming": "true"},
                 {"video": stream})
         if not isinstance(delivered, dict) or not delivered.get("message_id"):
             raise RuntimeError("Video preview was not acknowledged")
-    if len(images) > 1:
+    elif len(images) > 1:
         with ExitStack() as stack:
             files = {f"photo{i}": (Path(path).name, stack.enter_context((ROOT / "docs" / path).open("rb")), "image/jpeg")
                      for i, path in enumerate(images)}
@@ -1192,30 +1191,12 @@ def send_preview(post, settings):
                 raise RuntimeError("Incomplete carousel preview delivery")
     else:
         with (ROOT / "docs" / images[0]).open("rb") as stream:
-            delivered = telegram("sendPhoto", {"chat_id": chat, "caption": f"DRAFT {post['date']} r{post['revision']}"}, {"photo": stream})
+            delivered = telegram("sendPhoto", {"chat_id": chat}, {"photo": stream})
         if not isinstance(delivered, dict) or not delivered.get("message_id"):
             raise RuntimeError("Photo preview was not acknowledged")
-    from autoposter.music import preview_text
-    full_text = (f"{post['date']} | revision {post['revision']} | {post.get('language', 'English')}\n"
-        f"{post['title']}\n\n{post['caption']}\n\nScheduled: {post.get('publish_time_ist', '14:00')} IST\n"
-        + ("Automatic publishing enabled. This revision will publish on schedule; Reject stops it." if automatic else
-         "Review every slide and the exact platform captions below. Use the revision-specific buttons.")
-        + ("\nPublishing format: Instagram Reel / Facebook and Threads video. Original slides remain available." if post.get("media_format") == "video" else "")
-        + preview_text(post.get("music")))
-    if settings.get("paused_platforms"):
-        full_text += "\nPaused by owner: " + ", ".join(settings["paused_platforms"])
-    for platform, caption in post["captions"].items():
-        if caption != post["caption"]:
-            delivered = telegram("sendMessage", {"chat_id": chat, "text": f"Exact {platform.upper()} caption:\n{caption}"})
-            if not isinstance(delivered, dict) or not delivered.get("message_id"):
-                raise RuntimeError("Exact caption preview was not acknowledged")
-    keyboard = {"inline_keyboard": [
-        [{"text": "Approve", "callback_data": review.callback("approve", post)},
-         {"text": "Reject", "callback_data": review.callback("reject", post)}],
-        [{"text": "Recreate", "callback_data": review.callback("recreate", post)},
-         {"text": "Switch theme", "callback_data": review.callback("theme", post)}]]}
-    if automatic:
-        keyboard["inline_keyboard"][0] = [keyboard["inline_keyboard"][0][1]]
+    from autoposter.telegram_ui import caption_text, post_controls
+    full_text = caption_text(post, settings)
+    keyboard = post_controls(post, settings)
     if len(full_text) > 4000:
         raise ValueError("Review message exceeds Telegram limit")
     response = telegram("sendMessage", {"chat_id": chat, "text": full_text, "reply_markup": json.dumps(keyboard)})
