@@ -82,14 +82,14 @@ def smart_card_fit(photo: Image.Image, W: int, H: int) -> Image.Image:
         from PIL import ImageFilter, ImageEnhance, ImageOps
         pw, ph = photo.size
         current_aspect = pw / ph
-        
+
         if current_aspect >= 1.35:
             return ImageOps.fit(photo, (int(W), int(H)), method=Image.Resampling.LANCZOS, centering=(0.5, 0.08))
-        
+
         bg = ImageOps.fit(photo, (int(W), int(H)), method=Image.Resampling.LANCZOS, centering=(0.5, 0.15))
         bg = bg.filter(ImageFilter.GaussianBlur(radius=24))
         bg = ImageEnhance.Brightness(bg).enhance(0.45)
-        
+
         scale = H / ph
         fg_w = int(pw * scale)
         fg_h = int(ph * scale)
@@ -97,7 +97,7 @@ def smart_card_fit(photo: Image.Image, W: int, H: int) -> Image.Image:
             scale = W / pw
             fg_w = int(pw * scale)
             fg_h = int(ph * scale)
-        
+
         fg = photo.resize((max(1, fg_w), max(1, fg_h)), Image.Resampling.LANCZOS)
         paste_x = (int(W) - fg_w) // 2
         paste_y = (int(H) - fg_h) // 2
@@ -574,11 +574,17 @@ def publication_summary(entry):
 
 
 def eligible_for_publication(entry, settings, now):
-    if settings.get("approval_required") is not True or entry.get("status") not in ("approved", "publishing", "needs_attention"):
+    if not isinstance(settings.get("approval_required"), bool) or entry.get("status") not in ("approved", "publishing", "needs_attention"):
+        return False
+    if settings["approval_required"] and entry.get("approval_mode") == "automatic":
         return False
     if entry.get("manifest_version") != review.MANIFEST_VERSION or not entry.get("preview_delivered"):
         return False
     if not entry.get("approval_hash") or entry["approval_hash"] != approval_digest(entry):
+        return False
+    try:
+        review.verify_video(ROOT, entry)
+    except (OSError, KeyError, TypeError, ValueError):
         return False
     try:
         if review.local_manifest(ROOT, entry) != entry.get("asset_manifest"):
@@ -610,7 +616,7 @@ def post_is_stale(entry, settings, now):
 
 def expire_old_posts(posts, settings, now):
     for entry in posts.values():
-        if entry.get("status") in ("pending", "approved", "needs_review", "preview_failed") and review.can_replace(entry) and post_is_stale(entry, settings, now):
+        if entry.get("status") in ("pending", "approved", "needs_review", "preview_failed", "preparing_media") and review.can_replace(entry) and post_is_stale(entry, settings, now):
             entry["status"] = "expired"
             entry["approved_at"] = None
             entry["approval_hash"] = None
@@ -1099,13 +1105,32 @@ def create_post(date_key, settings, posts, revision=1, slot=None, custom_topic=N
     for platform in review.PLATFORMS:
         entry[platform] = {"status": "not_started", "id": None, "container": None}
     prepare_review(entry, settings)
+    entry["status"] = "preparing_media"
     posts[date_key] = entry
     write_json(STATE, posts)
+    return resume_post(entry, posts, settings)
+
+
+def resume_post(entry, posts, settings):
+    """Retry media/preview work without buying new copy or changing its artwork."""
+    if entry.get("status") not in ("preparing_media", "preview_failed") or not review.can_replace(entry):
+        raise ValueError("Only unfinished drafts without publication history may resume")
+    if review.local_manifest(ROOT, entry) != entry.get("asset_manifest"):
+        raise ValueError("Saved draft artwork changed; recreate the draft")
+    if entry["status"] == "preparing_media":
+        from autoposter.music import prepare_media
+        import sys
+        prepare_media(sys.modules[__name__], entry, posts, settings,
+                      checkpoint=lambda: write_json(STATE, posts))
+        prepare_review(entry, settings)
+        entry["status"] = "preview_failed"
+        write_json(STATE, posts)
     try:
         persist_media(entry)
+        entry["status"] = "pending"
         send_preview(entry, settings)
     except Exception:
-        entry.update(status="preview_failed", preview_delivered=False)
+        entry.update(status="preview_failed", preview_delivered=False, approval_hash=None, approved_at=None)
         write_json(STATE, posts)
         raise
     write_json(STATE, posts)
@@ -1119,6 +1144,9 @@ def persist_media(entry):
     if not re.fullmatch(r"[A-Za-z0-9_./-]+", branch) or branch.startswith("-"):
         raise ValueError("Invalid media branch")
     paths = ["docs/" + asset["path"] for asset in entry["asset_manifest"]]
+    if entry.get("media_format") == "video":
+        review.verify_video(ROOT, entry)
+        paths.append("docs/" + entry["video"]["path"])
     def git(*args):
         return subprocess.run(["git", "-C", str(ROOT), *args], check=True, capture_output=True, timeout=40, text=True)
     # Never stage source changes or private runtime state, and never rebase a running worker.
@@ -1141,30 +1169,53 @@ def send_preview(post, settings):
     images = post.get("images") or [post["image"]]
     prepare_review(post, settings)
     post.update(preview_delivered=False, review_message_id=None)
+    automatic = settings.get("approval_required") is False
+    if automatic:
+        post["approval_mode"] = "automatic"
+    else:
+        post.pop("approval_mode", None)
+    if post.get("media_format") == "video":
+        with (ROOT / "docs" / post["video"]["path"]).open("rb") as stream:
+            delivered = telegram("sendVideo", {"chat_id": chat, "supports_streaming": "true",
+                "caption": "VIDEO PREVIEW — soundtrack attached; music credits are in the post description."},
+                {"video": stream})
+        if not isinstance(delivered, dict) or not delivered.get("message_id"):
+            raise RuntimeError("Video preview was not acknowledged")
     if len(images) > 1:
         with ExitStack() as stack:
             files = {f"photo{i}": (Path(path).name, stack.enter_context((ROOT / "docs" / path).open("rb")), "image/jpeg")
                      for i, path in enumerate(images)}
             delivered = telegram("sendMediaGroup", {"chat_id": chat,
                 "media": json.dumps([{"type": "photo", "media": f"attach://photo{i}"} for i in range(len(images))])}, files)
-            if not isinstance(delivered, list) or len(delivered) != len(images):
+            if (not isinstance(delivered, list) or len(delivered) != len(images)
+                    or any(not isinstance(item, dict) or not item.get("message_id") for item in delivered)):
                 raise RuntimeError("Incomplete carousel preview delivery")
     else:
         with (ROOT / "docs" / images[0]).open("rb") as stream:
-            telegram("sendPhoto", {"chat_id": chat, "caption": f"DRAFT {post['date']} r{post['revision']}"}, {"photo": stream})
+            delivered = telegram("sendPhoto", {"chat_id": chat, "caption": f"DRAFT {post['date']} r{post['revision']}"}, {"photo": stream})
+        if not isinstance(delivered, dict) or not delivered.get("message_id"):
+            raise RuntimeError("Photo preview was not acknowledged")
+    from autoposter.music import preview_text
     full_text = (f"{post['date']} | revision {post['revision']} | {post.get('language', 'English')}\n"
         f"{post['title']}\n\n{post['caption']}\n\nScheduled: {post.get('publish_time_ist', '14:00')} IST\n"
-        "Review every slide and the exact platform captions below. Use the revision-specific buttons.")
+        + ("Automatic publishing enabled. This revision will publish on schedule; Reject stops it." if automatic else
+         "Review every slide and the exact platform captions below. Use the revision-specific buttons.")
+        + ("\nPublishing format: Instagram Reel / Facebook and Threads video. Original slides remain available." if post.get("media_format") == "video" else "")
+        + preview_text(post.get("music")))
     if settings.get("paused_platforms"):
         full_text += "\nPaused by owner: " + ", ".join(settings["paused_platforms"])
     for platform, caption in post["captions"].items():
         if caption != post["caption"]:
-            telegram("sendMessage", {"chat_id": chat, "text": f"Exact {platform.upper()} caption:\n{caption}"})
+            delivered = telegram("sendMessage", {"chat_id": chat, "text": f"Exact {platform.upper()} caption:\n{caption}"})
+            if not isinstance(delivered, dict) or not delivered.get("message_id"):
+                raise RuntimeError("Exact caption preview was not acknowledged")
     keyboard = {"inline_keyboard": [
         [{"text": "Approve", "callback_data": review.callback("approve", post)},
          {"text": "Reject", "callback_data": review.callback("reject", post)}],
         [{"text": "Recreate", "callback_data": review.callback("recreate", post)},
          {"text": "Switch theme", "callback_data": review.callback("theme", post)}]]}
+    if automatic:
+        keyboard["inline_keyboard"][0] = [keyboard["inline_keyboard"][0][1]]
     if len(full_text) > 4000:
         raise ValueError("Review message exceeds Telegram limit")
     response = telegram("sendMessage", {"chat_id": chat, "text": full_text, "reply_markup": json.dumps(keyboard)})
@@ -1172,6 +1223,9 @@ def send_preview(post, settings):
         raise RuntimeError("Missing review message acknowledgement")
     post.update(preview_delivered=True, review_message_id=response["message_id"], review_chat_id=str(chat),
                 preview_hash=approval_digest(post), status="pending", approved_at=None, approval_hash=None)
+    if automatic:
+        review.approve(ROOT, post, datetime.now(timezone.utc), post_is_stale(post, settings, datetime.now(IST)))
+        state_store().event("auto_authorized", {"post": post["date"], "revision": post["revision"]})
 
 
 
@@ -1207,6 +1261,26 @@ def check_image_ready(url, expected_sha256=None):
     except requests.RequestException:
         return False
 
+
+
+def check_video_ready(url, expected_sha256):
+    from autoposter.video import MAX_VIDEO_BYTES
+    try:
+        with requests.get(url, timeout=(10, 45), stream=True, allow_redirects=True) as response:
+            content_type = response.headers.get("Content-Type", "").split(";", 1)[0]
+            if response.status_code != 200 or content_type not in ("video/mp4", "application/mp4", "application/octet-stream"):
+                return False
+            digest, length, beginning = hashlib.sha256(), 0, b""
+            for chunk in response.iter_content(65536):
+                if len(beginning) < 12:
+                    beginning += chunk[:12 - len(beginning)]
+                length += len(chunk)
+                if length > MAX_VIDEO_BYTES:
+                    return False
+                digest.update(chunk)
+            return beginning[4:8] == b"ftyp" and digest.hexdigest() == expected_sha256
+    except requests.RequestException:
+        return False
 
 
 def fb_publish(entry):
@@ -1286,8 +1360,8 @@ def graph_request(method, url, token, data=None):
 
 def process_publications(posts, settings, now):
     with worker_lock(STATE.parent):
-        if settings.get("approval_required") is not True:
-            raise RuntimeError("Approval gate disabled: refusing publication")
+        if not isinstance(settings.get("approval_required"), bool):
+            raise RuntimeError("Publishing mode is not configured")
         if not settings.get("publishing_enabled", False):
             return
         if getenv("ALLOW_LOCAL_PUBLISH").lower() != "true" or getenv("GITHUB_ACTIONS").lower() == "true":
@@ -1311,6 +1385,8 @@ def process_publications(posts, settings, now):
                 write_json(STATE, posts)
                 continue
             if not all(check_image_ready(public_url(a["path"]), a["sha256"]) for a in entry["asset_manifest"]):
+                continue
+            if entry.get("media_format") == "video" and not check_video_ready(public_url(entry["video"]["path"]), entry["video"]["sha256"]):
                 continue
             entry["status"] = "publishing"
             write_json(STATE, posts)

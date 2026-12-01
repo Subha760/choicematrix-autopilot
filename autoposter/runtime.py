@@ -8,8 +8,10 @@ from .storage import worker_lock
 
 
 def validate_settings(app, settings):
-    if settings.get("approval_required") is not True:
-        raise ValueError("approval_required must remain true")
+    from .music import validate_config
+    validate_config(settings)
+    if not isinstance(settings.get("approval_required"), bool):
+        raise ValueError("approval_required must be a boolean")
     for name in ("brand", "audience", "niche", "generation_time_ist"):
         if not isinstance(settings.get(name), str) or not settings[name].strip():
             raise ValueError(f"Missing setting: {name}")
@@ -42,16 +44,14 @@ def cycle(app, action="auto", now=None):
             for slot in settings["slots"]:
                 key = f"{today}_{slot}"
                 existing = posts.get(key)
-                if existing and existing.get("status") != "preview_failed":
+                if existing and existing.get("status") not in ("preparing_media", "preview_failed"):
                     continue
                 attempt = attempts.get(key, {"count": 0, "next_after": "1970-01-01T00:00:00+00:00"})
                 if now < datetime.fromisoformat(attempt["next_after"]) or attempt["count"] >= 6:
                     continue
                 try:
                     if existing:
-                        app.persist_media(existing)
-                        app.send_preview(existing, settings)
-                        app.write_json(app.STATE, posts)
+                        app.resume_post(existing, posts, settings)
                     else:
                         app.create_post(key, settings, posts, slot=slot)
                     attempts.pop(key, None)
@@ -76,13 +76,29 @@ def preflight(app, online=False):
               "telegram_credentials": bool(app.getenv("TG_BOT_TOKEN") and app.getenv("TG_APPROVER_ID").isdigit()),
               "ai_credentials": bool(app.getenv("GEMINI_API_KEY") or app.getenv("GROQ_API_KEY")),
               "publish_runtime": app.getenv("ALLOW_LOCAL_PUBLISH").lower() == "true" and app.getenv("GITHUB_ACTIONS").lower() != "true"}
+    if settings.get("music", {}).get("enabled") and settings["music"].get("mode") == "video":
+        from .video import tools_available
+        from .music import load_catalog
+        checks["ffmpeg"] = tools_available()
+        checks["music_catalog"] = bool(load_catalog(app.ROOT))
     for platform in app.configured_platforms(settings):
+        if platform in settings.get("paused_platforms", []):
+            checks[platform + "_paused"] = True
+            continue
         required = {"fb": ("FB_PAGE_ID", "META_PAGE_TOKEN"), "ig": ("IG_USER_ID", "META_PAGE_TOKEN"),
                     "threads": ("THREADS_USER_ID", "THREADS_ACCESS_TOKEN")}[platform]
         checks[platform + "_credentials"] = all(app.getenv(key) for key in required)
     if online:
         if checks["telegram_credentials"]:
             checks["telegram_polling"] = not bool(app.telegram("getWebhookInfo").get("url"))
+        for platform, key in (("fb", "FB_PAGE_ID"), ("ig", "IG_USER_ID")):
+            if platform not in app.configured_platforms(settings) or platform in settings.get("paused_platforms", []):
+                continue
+            try:
+                response = app.meta_request("GET", app.getenv(key), app.getenv("META_PAGE_TOKEN"), {"fields": "id"})
+                checks[platform + "_account"] = str(response.get("id")) == app.getenv(key)
+            except (RuntimeError, ValueError):
+                checks[platform + "_account"] = False
         for provider, key_name, url, model in (
             ("gemini", "GEMINI_API_KEY", "https://generativelanguage.googleapis.com/v1beta/models", app.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"),
             ("groq", "GROQ_API_KEY", "https://api.groq.com/openai/v1/models", app.getenv("GROQ_MODEL") or "openai/gpt-oss-120b")):
@@ -163,6 +179,9 @@ def cli(app):
         print(write_report(app, args.report))
         return 0
     if args.backup:
+        from pathlib import Path
+        if Path(args.backup).resolve().is_relative_to((app.ROOT / 'docs').resolve()):
+            raise ValueError("Private backups cannot be saved in the public media directory")
         app.state_store().backup(args.backup)
         return 0
     if args.restore:

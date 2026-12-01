@@ -46,6 +46,8 @@ def digest(entry):
             "category", "content_type", "source", "slides", "images", "image", "image_sha256",
             "asset_manifest", "captions", "enabled_platforms", "publish_time_ist", "manifest_version",
             "design_mode", "theme_name", "photo_credits", "publish_targets")
+    # Older image-only approvals keep their fingerprint until explicitly edited.
+    keys += tuple(key for key in ("music", "video", "media_format", "music_description_credit", "approval_mode") if key in entry)
     return hashlib.sha256(json.dumps({key: entry.get(key) for key in keys},
                          sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
 
@@ -62,10 +64,27 @@ def prepare(root, entry, platforms, targets):
                                   else caption[:496].rstrip() + "..." for p in platforms})
     if set(entry["captions"]) != set(platforms):
         raise ValueError("Captions must match the enabled platforms")
+    from .music import apply_description_credit
+    apply_description_credit(entry)
     for platform, text in entry["captions"].items():
         if not isinstance(text, str) or not text.strip() or len(text) > (500 if platform == "threads" else 2200):
             raise ValueError("Invalid platform caption")
     entry["publish_targets"] = targets
+    verify_video(root, entry)
+
+
+def verify_video(root, entry):
+    if entry.get("media_format") == "video":
+        from .video import local_manifest as video_manifest
+        actual = video_manifest(root, entry)
+        if actual["sha256"] != entry["video"].get("sha256"):
+            raise ValueError("Video changed; generate and review it again")
+        from .music import description_credit
+        credit = description_credit(entry)
+        if credit and any(not text.endswith("\n\n" + credit) for text in entry.get("captions", {}).values()):
+            raise ValueError("Music video description is missing attribution")
+        if credit and not entry.get("captions"):
+            raise ValueError("Music video needs descriptions with attribution")
 
 
 def can_replace(entry):
@@ -79,6 +98,7 @@ def approve(root, entry, now, stale):
         raise ValueError("Deliver the complete preview first")
     if entry.get("manifest_version") != MANIFEST_VERSION or local_manifest(root, entry) != entry.get("asset_manifest"):
         raise ValueError("Artwork changed; send a new preview")
+    verify_video(root, entry)
     if entry.get("preview_hash") != digest(entry):
         raise ValueError("Draft changed since its preview; send a new preview")
     if not can_replace(entry):

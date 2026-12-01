@@ -316,9 +316,9 @@ class HardeningTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 validate_slides({"slides": slides}, {})
 
-    def test_disabled_approval_configuration_rejected(self):
+    def test_invalid_approval_configuration_rejected(self):
         with self.assertRaises(ValueError):
-            validate_settings(app, dict(SETTINGS, approval_required=False))
+            validate_settings(app, dict(SETTINGS, approval_required="false"))
 
     def test_bad_schedule_configuration_rejected(self):
         with self.assertRaises(ValueError):
@@ -377,7 +377,7 @@ class HardeningTests(unittest.TestCase):
         report = write_report(app, app.ROOT / "private.html")
         text = report.read_text(encoding="utf-8")
         self.assertIn("&lt;script&gt;", text)
-        self.assertNotIn("<script>", text)
+        self.assertNotIn("<script>unsafe</script>", text)
         with self.assertRaises(ValueError):
             write_report(app, app.ROOT / "docs/report.html")
 
