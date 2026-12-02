@@ -11,6 +11,7 @@ from pathlib import Path
 import requests
 import autopilot
 from autoposter import review
+from autoposter import telegram_ui
 from autoposter.storage import worker_lock
 
 ROOT = autopilot.ROOT
@@ -191,12 +192,19 @@ def dispatch_update(update, posts, settings, now=None):
             return
         tg_api('answerCallbackQuery', {'callback_query_id': query['id'], 'text': 'Processing this revision.'})
     else:
-        text = message.get('text', '').strip()
-        music_command = re.fullmatch(r'/music\s+([a-z0-9-]+)', text)
-        if text.startswith('/music'):
+        prompted = telegram_ui.apply_prompt_reply(autopilot, message, posts, settings, now)
+        if prompted is not None:
+            tg_api('sendMessage', {'chat_id': owner, 'text': prompted})
+            return
+        text = telegram_ui.normalize_command(message.get('text', '').strip())
+        music_command = re.fullmatch(r'music\s+([a-z0-9-]+)', text)
+        if text == 'music' or text.startswith('music '):
             reply_id = message.get('reply_to_message', {}).get('message_id')
             matches = [p for p in posts.values() if reply_id and p.get('review_message_id') == reply_id
                        and str(p.get('review_chat_id')) == owner]
+            if text == 'music' and len(matches) == 1:
+                telegram_ui.music_controls(autopilot, matches[0])
+                return
             if not music_command or len(matches) != 1:
                 tg_api('sendMessage', {'chat_id': owner, 'text':
                     'Reply to the latest review with /music auto, /music none, or /music <track-id>. Track IDs are listed in music_catalog.json.'})
@@ -205,14 +213,24 @@ def dispatch_update(update, posts, settings, now=None):
             _, result = change_music(autopilot, posts, matches[0]['date'], music_command[1], settings, now)
             tg_api('sendMessage', {'chat_id': owner, 'text': result})
             return
-        caption_command = re.fullmatch(r'/caption\s+(all|fb|ig|threads)\s+(.+)', text, re.S)
-        if text.startswith('/caption'):
+        caption_command = re.fullmatch(r'caption\s+(all|fb|ig|threads)\s+(.+)', text, re.S)
+        if text == 'caption' or text.startswith('caption '):
             reply_id = message.get('reply_to_message', {}).get('message_id')
             matches = [p for p in posts.values() if reply_id and p.get('review_message_id') == reply_id
                        and str(p.get('review_chat_id')) == owner]
+            if len(matches) == 1 and text == 'caption':
+                result = telegram_ui.edit_prompt(autopilot, matches[0], settings, now)
+                if result:
+                    tg_api('sendMessage', {'chat_id': owner, 'text': result})
+                return
+            if len(matches) == 1 and not caption_command:
+                from autoposter.drafts import edit_caption
+                _, result = edit_caption(autopilot, posts, matches[0]['date'], 'post', text[8:].strip(), settings, now)
+                tg_api('sendMessage', {'chat_id': owner, 'text': result})
+                return
             if not caption_command or len(matches) != 1:
                 tg_api('sendMessage', {'chat_id': owner, 'text':
-                    'Reply to the latest draft review message with /caption fb, ig, threads, or all, followed by the new text.'})
+                    'Tap Edit caption under a post, or reply to its caption with /caption followed by your new text.'})
                 return
             from autoposter.drafts import edit_caption
             _, result = edit_caption(autopilot, posts, matches[0]['date'], caption_command[1],
@@ -232,28 +250,47 @@ def dispatch_update(update, posts, settings, now=None):
                     tg_api('sendMessage', {'chat_id': owner, 'text': 'Use the exact draft buttons, or reply to its review message.'})
                     return
                 key = matches[0]['date']
-        elif normalized in ('status', 'check status', '/status', '/start', '/help'):
+        elif normalized in ('start', 'help', 'menu'):
+            telegram_ui.install_menu(autopilot, force=True)
+            return
+        elif normalized in ('status', 'check status'):
             rows = [review.result_text(p) for k, p in sorted(posts.items()) if k.startswith(now.date().isoformat())]
             tg_api('sendMessage', {'chat_id': owner, 'text': '\n\n'.join(rows) or 'No drafts today. Use recreate afternoon/evening.'})
             return
-        elif normalized in ('diagnose', 'diagnostics', '/diagnose', 'health', '/health'):
+        elif normalized in ('diagnose', 'diagnostics'):
             tg_api('sendMessage', {'chat_id': owner, 'text': get_system_diagnostics()})
             return
-        elif normalized in ('token', '/token'):
+        elif normalized in ('token', 'health'):
             _, detail = check_meta_token_health(force=True)
             from autoposter.health import threads_health
             _, threads_detail = threads_health(autopilot, force=True)
-            detail += "\n" + threads_detail
+            detail = get_system_diagnostics() + '\n' + detail + "\n" + threads_detail
             tg_api('sendMessage', {'chat_id': owner, 'text': detail})
             return
-        elif text.startswith('/topic '):
-            ok, result = create_custom_topic_post(text[7:].strip(), posts=posts)
+        elif text.startswith('topic '):
+            ok, result = create_custom_topic_post(text[6:].strip(), posts=posts)
             tg_api('sendMessage', {'chat_id': owner, 'text': result})
             return
         else:
-            tg_api('sendMessage', {'chat_id': owner, 'text': 'Commands: status, preview afternoon/evening, recreate afternoon/evening, /topic <idea>, /diagnose. Reply to a review with /caption fb|ig|threads|all <text> to edit. Approve using a current preview button.'})
+            tg_api('sendMessage', {'chat_id': owner, 'text': 'Use the controls below, or /afternoon, /evening, /status and /help. Tap Edit caption or Music under a post to change it.', 'reply_markup': json.dumps(telegram_ui.menu_keyboard(), ensure_ascii=False)})
             return
-    if action == 'approve':
+    if action == 'caption':
+        result = telegram_ui.edit_prompt(autopilot, posts[key], settings, now)
+        if result:
+            tg_api('sendMessage', {'chat_id': owner, 'text': result})
+        return
+    elif action == 'music':
+        telegram_ui.music_controls(autopilot, posts[key])
+        return
+    elif action == 'controls':
+        telegram_ui.set_post_controls(autopilot, posts[key], telegram_ui.post_controls(posts[key], settings), 'main')
+        return
+    elif action in ('musicauto', 'musicoff'):
+        from autoposter.music import change_music
+        _, result = change_music(autopilot, posts, key, 'auto' if action == 'musicauto' else 'none', settings, now)
+    elif action == 'status':
+        result = review.result_text(posts[key])
+    elif action == 'approve':
         _, result = approve_pending_post(posts, target_key=key, now=now)
     elif action == 'reject':
         _, result = reject_pending_post(posts, target_key=key)

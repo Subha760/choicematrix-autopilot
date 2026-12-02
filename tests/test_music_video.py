@@ -144,15 +144,14 @@ class MusicVideoTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in api.call_args_list], ["sendVideo"])
         self.assertFalse(entry["preview_delivered"])
 
-    def test_complete_video_is_reviewed_before_images_and_buttons(self):
+    def test_video_preview_contains_one_post_and_one_caption_with_controls(self):
         entry = self.movie("pending")
         with patch.object(app, "telegram", return_value={"message_id": 3}) as api:
             app.send_preview(entry, SETTINGS)
-        self.assertEqual([c.args[0] for c in api.call_args_list], ["sendVideo", "sendPhoto", "sendMessage", "sendMessage", "sendMessage"])
+        self.assertEqual([c.args[0] for c in api.call_args_list], ["sendVideo", "sendMessage"])
         text = api.call_args.args[1]["text"]
-        self.assertIn("soundtrack", text)
         self.assertIn("Shiny Tech", text)
-        self.assertIn("Instagram Reel", text)
+        self.assertNotIn("Exact IG caption", text)
         self.assertTrue(entry["preview_delivered"])
 
     def test_unavailable_public_video_prevents_any_reservation(self):
@@ -351,7 +350,7 @@ class MusicVideoTests(unittest.TestCase):
 
     def test_automatic_mode_cannot_skip_exact_description_delivery(self):
         entry = self.movie("pending")
-        with patch.object(app, "telegram", side_effect=[{"message_id": 1}, {"message_id": 2}, {}]):
+        with patch.object(app, "telegram", side_effect=[{"message_id": 1}, {}]):
             with self.assertRaises(RuntimeError):
                 app.send_preview(entry, dict(SETTINGS, approval_required=False))
         self.assertFalse(entry["preview_delivered"])
@@ -444,7 +443,7 @@ class MusicVideoTests(unittest.TestCase):
         keyboard = json.loads(api.call_args.args[1]["reply_markup"])
         buttons = [button["text"] for row in keyboard["inline_keyboard"] for button in row]
         self.assertNotIn("Approve", buttons)
-        self.assertIn("Reject", buttons)
+        self.assertIn("Stop post", buttons)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ def callback(action, entry):
 
 
 def parse_callback(value):
-    match = re.fullmatch(r"(approve|reject|recreate|regen|theme):([0-9]{4}-[0-9]{2}-[0-9]{2}(?:_(?:afternoon|evening))?):([1-9][0-9]*)", value)
+    match = re.fullmatch(r"(approve|reject|recreate|regen|theme|caption|music|musicauto|musicoff|controls|status):([0-9]{4}-[0-9]{2}-[0-9]{2}(?:_(?:afternoon|evening))?):([1-9][0-9]*)", value)
     return (match[1], match[2], int(match[3])) if match else None
 
 

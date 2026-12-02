@@ -123,8 +123,15 @@ def run_worker(app):
     import telegram_bot_daemon
     with worker_lock(app.STATE.parent):
         app.state_store().interrupt_jobs()
-        next_cycle, next_health = 0, 0
+        next_cycle, next_health, next_menu = 0, 0, 0
         while True:
+            if time.monotonic() >= next_menu:
+                next_menu = time.monotonic() + 300
+                try:
+                    from .telegram_ui import install_menu
+                    install_menu(app)
+                except Exception as exc:
+                    app.state_store().event("menu_error", {"error_type": type(exc).__name__})
             # Telegram availability must not prevent an already approved due job from progressing.
             try:
                 telegram_bot_daemon.poll_once()
