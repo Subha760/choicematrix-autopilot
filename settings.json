@@ -19,6 +19,7 @@
     }
   },
   "generation_time_ist": "09:00",
+  "feed_generation_lead_minutes": 30,
   "publish_time_ist": "14:00",
   "publish_time_afternoon_ist": "14:00",
   "publish_time_evening_ist": "20:00",

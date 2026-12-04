@@ -4,6 +4,9 @@ A single-host publisher for Facebook Pages, Instagram and Threads. It creates En
 
 ## Runtime and safety
 
+- Live-feed mode fetches every configured channel for the current weekday/language and chooses the newest unused, timestamped HTTPS story from the last 24 hours. RSS ordering and recreate revision do not select older stories. Missing/invalid dates and future dates are rejected. Previously used source headlines are checked alongside generated titles.
+- Fresh feeds are requested for each new post, with cache bypass headers. Automatic live-feed drafts begin 30 minutes before their own publishing slot (`feed_generation_lead_minutes`), rather than preparing the evening post in the morning. If no eligible story exists, the worker waits and rechecks every 30 minutes without substituting saved calendar facts. Existing prepared drafts are retained; explicit custom topics and non-live calendar mode remain available.
+
 - One persistent VM worker handles scheduling, Telegram updates, and publishing. Manual commands enqueue work on that same VM. GitHub runners never publish from a second state copy.
 - SQLite is the authority for posts, Telegram offsets, jobs, publication attempts, audit events, and provider usage. Runtime databases and new approval history stay private. Existing committed history remains public until separately removed from Git history.
 - Only the configured Telegram owner in their private chat can issue commands. Approval buttons bind the post ID, revision, and review message. Old slot-only buttons are rejected.

@@ -12,6 +12,9 @@ def validate_settings(app, settings):
     validate_config(settings)
     if not isinstance(settings.get("approval_required"), bool):
         raise ValueError("approval_required must be a boolean")
+    lead = settings.get("feed_generation_lead_minutes", 30)
+    if not isinstance(lead, int) or isinstance(lead, bool) or not 15 <= lead <= 120:
+        raise ValueError("feed_generation_lead_minutes must be between 15 and 120")
     for name in ("brand", "audience", "niche", "generation_time_ist"):
         if not isinstance(settings.get(name), str) or not settings[name].strip():
             raise ValueError(f"Missing setting: {name}")
@@ -42,12 +45,16 @@ def cycle(app, action="auto", now=None):
         generate = action == "draft_now" or (action == "auto" and now >= generation_at and not settings.get("manual_publish_only"))
         if generate:
             for slot in settings["slots"]:
+                if action == "auto" and settings.get("use_live_web_feed"):
+                    slot_time = datetime.fromisoformat(f"{today}T{settings['slots'][slot]['publish_time_ist']}:00").replace(tzinfo=app.IST)
+                    if now < slot_time - timedelta(minutes=settings.get("feed_generation_lead_minutes", 30)):
+                        continue
                 key = f"{today}_{slot}"
                 existing = posts.get(key)
                 if existing and existing.get("status") not in ("preparing_media", "preview_failed"):
                     continue
                 attempt = attempts.get(key, {"count": 0, "next_after": "1970-01-01T00:00:00+00:00"})
-                if now < datetime.fromisoformat(attempt["next_after"]) or attempt["count"] >= 6:
+                if now < datetime.fromisoformat(attempt["next_after"]) or (attempt["count"] >= 6 and attempt.get("kind") != "fresh_feed"):
                     continue
                 try:
                     if existing:
@@ -56,10 +63,12 @@ def cycle(app, action="auto", now=None):
                         app.create_post(key, settings, posts, slot=slot)
                     attempts.pop(key, None)
                 except Exception as exc:
-                    count = attempt["count"] + 1
-                    attempts[key] = {"count": count, "next_after": (now + timedelta(minutes=min(2**count, 30))).isoformat()}
+                    from .errors import FreshFeedUnavailable
+                    fresh = isinstance(exc, FreshFeedUnavailable)
+                    count = min(attempt["count"] + 1, 6) if fresh else attempt["count"] + 1
+                    attempts[key] = {"count": count, "kind": "fresh_feed" if fresh else "generation", "next_after": (now + timedelta(minutes=30 if fresh else min(2**count, 30))).isoformat()}
                     app.state_store().event("draft_failed", {"post": key, "error_type": type(exc).__name__})
-                    if count in (1, 6):
+                    if (fresh and attempt["count"] == 0) or (not fresh and count in (1, 6)):
                         app.safe_notify(f"Draft {key} failed ({count}/6). Check diagnostics.")
         attempts = {k: v for k, v in attempts.items() if k.split("_")[0] >= (now.date() - timedelta(days=14)).isoformat()}
         app.write_json(app.GEN_ERRORS, attempts)
