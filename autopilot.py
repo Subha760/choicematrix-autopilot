@@ -1352,7 +1352,7 @@ def process_publications(posts, settings, now):
         publishers = {"fb": fb_publish, "ig": ig_publish, "threads": threads_publish}
         paused = set(settings.get("paused_platforms", []))
         for key, entry in sorted(posts.items()):
-            if entry.get("status") not in ("approved", "publishing") and not (entry.get("status") == "needs_attention" and any(entry.get(p, {}).get("status") == "retry_pending" and p not in paused for p in entry.get("enabled_platforms", []))):
+            if entry.get("status") not in ("approved", "publishing") and not (entry.get("status") == "needs_attention" and any(entry.get(p, {}).get("status") in ("retry_pending", "awaiting_media", "container_created") and p not in paused for p in entry.get("enabled_platforms", []))):
                 continue
             try:
                 if not due(entry, settings, now):
@@ -1405,6 +1405,9 @@ def process_publications(posts, settings, now):
                 statuses = [entry[p]["status"] for p in entry["enabled_platforms"]]
                 if all(value == "published" for value in statuses):
                     entry["status"] = "published"
+                elif any(entry[name].get("status") in ("awaiting_media", "container_created")
+                         for name in entry["enabled_platforms"] if name not in paused):
+                    entry["status"] = "publishing"
                 elif any(value in ("ambiguous", "error", "attempting", "blocked") for value in statuses) or any(
                         name in paused and entry[name].get("status") != "published" for name in entry["enabled_platforms"]):
                     entry["status"] = "needs_attention"
