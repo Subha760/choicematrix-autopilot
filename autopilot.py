@@ -311,7 +311,7 @@ WEEKDAY_TOPIC_MATRIX = {
 }
 
 
-def fetch_web_feed_topic(date_key=None, revision=1, recent_titles=None, feed_type="global", max_age_hours=48, weekday_idx=None):
+def fetch_web_feed_topic(date_key=None, revision=1, recent_titles=None, feed_type="global", max_age_hours=24, weekday_idx=None):
     """Fetch real-time trending topics across 7 rotating weekday pillars (Tech, Productivity, Science, Health, Wealth, Culture, Wisdom)."""
     import urllib.request
     import urllib.parse
@@ -332,12 +332,13 @@ def fetch_web_feed_topic(date_key=None, revision=1, recent_titles=None, feed_typ
     # Look up today's thematic channels from WEEKDAY_TOPIC_MATRIX
     theme_info = WEEKDAY_TOPIC_MATRIX.get(weekday_idx, WEEKDAY_TOPIC_MATRIX[0])
     channels = theme_info.get(feed_type, theme_info["global"])
-    ordered_channels = channels[(revision - 1) % len(channels):] + channels[:(revision - 1) % len(channels)]
+    ordered_channels = channels
+    candidates = []
 
     for category, query_str, hl, ceid in ordered_channels:
         try:
             feed_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query_str)}&hl={hl}&gl=IN&ceid={ceid}"
-            req = urllib.request.Request(feed_url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+            req = urllib.request.Request(feed_url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Cache-Control": "no-cache", "Pragma": "no-cache"})
             xml_data = urllib.request.urlopen(req, timeout=8).read()
             root = ET.fromstring(xml_data)
             items = root.findall(".//item")
@@ -346,11 +347,11 @@ def fetch_web_feed_topic(date_key=None, revision=1, recent_titles=None, feed_typ
 
             valid_items = []
             for item in items:
-                title = item.find("title").text if item.find("title") is not None else ""
+                title = item.findtext("title") or ""
                 clean_title = title.rsplit(" - ", 1)[0] if " - " in title else title
                 source_name = title.rsplit(" - ", 1)[1] if " - " in title else "Live News"
                 clean_title = clean_title.strip()
-                link = item.find("link").text if item.find("link") is not None else ""
+                link = (item.findtext("link") or "").strip()
 
                 if not clean_title or len(clean_title) < 10:
                     continue
@@ -364,9 +365,10 @@ def fetch_web_feed_topic(date_key=None, revision=1, recent_titles=None, feed_typ
                     try:
                         pub_dt = email.utils.parsedate_to_datetime(pub_date_elem.text)
                         if pub_dt.tzinfo is None:
-                            pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+                            continue
+                        pub_dt = pub_dt.astimezone(timezone.utc)
                         age_hours = (now - pub_dt).total_seconds() / 3600
-                        if age_hours > max_age_hours or age_hours < -2:
+                        if age_hours > max_age_hours or age_hours < 0:
                             continue
                         pub_hours = round(age_hours, 1)
                         pub_str = f"{pub_hours}h ago ({pub_dt.strftime('%b %d, %H:%M UTC')})"
@@ -376,6 +378,8 @@ def fetch_web_feed_topic(date_key=None, revision=1, recent_titles=None, feed_typ
                 if recent_titles and any(similar(normalize(clean_title), normalize(t)) for t in recent_titles):
                     continue
 
+                if not link or not link.startswith("https://"):
+                    continue
                 valid_items.append({
                     "theme": theme_info["theme"],
                     "category": category,
@@ -388,14 +392,12 @@ def fetch_web_feed_topic(date_key=None, revision=1, recent_titles=None, feed_typ
                     "angle": theme_info["angle"]
                 })
 
-            if valid_items:
-                selected = valid_items[(revision - 1) % len(valid_items)]
-                return selected
+            candidates.extend(valid_items)
         except Exception as exc:
             print(f"Web feed fetch warning ({category}): {exc}")
             continue
 
-    return None
+    return max(candidates, key=lambda item: (item["published_at"], item["url"])) if candidates else None
 
 
 def choose_topic(date_key, revision=1, use_web=False, recent_titles=None, slot_type="afternoon"):
@@ -411,8 +413,8 @@ def choose_topic(date_key, revision=1, use_web=False, recent_titles=None, slot_t
         feed_key = "india" if language == "Hindi" else "bengal"
 
     if use_web:
-        # When revision > 1, shift weekday pillar so recreate never picks the same topic pillar!
-        effective_weekday = (day.weekday() + (revision - 1) * 2) % 7
+        # Recreates refresh the current day's feeds, always selecting the newest eligible story.
+        effective_weekday = day.weekday()
         web = fetch_web_feed_topic(clean_date, revision, recent_titles=recent_titles, feed_type=feed_key, weekday_idx=effective_weekday)
         if web:
             return {
@@ -428,6 +430,8 @@ def choose_topic(date_key, revision=1, use_web=False, recent_titles=None, slot_t
                 "language": language,
                 "slot": slot_type
             }
+        from autoposter.errors import FreshFeedUnavailable
+        raise FreshFeedUnavailable("No unused, timestamped story from the last 24 hours; retrying the live feed later")
     plan = read_json(CALENDAR, {})
     days = plan.get("weekdays", [])
     if len(days) != 7:
@@ -506,6 +510,8 @@ def tri_ai_generate_and_upgrade(prompt, slot_info, gemini_key=None):
 def generated_content(settings, posts, date_key, revision=1, slot="afternoon", custom_topic=None):
     clean_date = date_key.split("_")[0]
     recent = [p.get("title", "") for _, p in sorted(posts.items())[-90:]]
+    recent.extend((p.get("source") or {}).get("evidence", "") for _, p in sorted(posts.items())[-90:])
+    recent = [title for title in recent if title]
     if custom_topic:
         slot_info = {"category": "Custom Topic", "type": "practical", "direction": custom_topic,
             "angle": "Practical discussion; do not invent factual claims", "source": None,

@@ -1,3 +1,7 @@
+class FreshFeedUnavailable(RuntimeError):
+    """Live feeds have no eligible fresh story; never replace them with older calendar content."""
+
+
 class RequestRejected(ValueError):
     """An explicit provider rejection confirms that this request did not publish."""
     def __init__(self, status, code):
