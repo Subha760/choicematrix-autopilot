@@ -39,7 +39,7 @@ The Reels bottom button appears when the reply keyboard next refreshes. Command-
 
 Each job has its own private input dataset and notebook, named `cm-reel-input-<job-id>` and `cm-reel-<job-id>`. The VM uploads only the prepared render plan, Hindi voice WAV, word timings and Hindi font. Model weights, frames, music downloads and render intermediates live in Kaggle temporary storage and are removed by the worker. The batch exits after completion, releasing the session's GPU allocation.
 
-The controller checks the output manifest and anonymous ranged access to Kaggle's signed storage URL, then supplies that URL directly to Instagram/Facebook. The video never downloads to the VM and never enters Git history. Fresh URLs are obtained when publishing starts/resumes. Real Meta ingestion of these private-output signed URLs must be validated before calling the full integration proven.
+The controller checks the output manifest and anonymous ranged access to Kaggle's signed storage URL, following redirects only across approved Kaggle/Google storage hosts, then supplies the resolved URL directly to Instagram/Facebook. The video never downloads to the VM and never enters Git history. Fresh URLs are obtained when publishing starts/resumes.
 
 Publishing saves a checkpoint before and after every external mutation. Existing container IDs are polled on restart. An uncertain upload or publish response enters `needs_reconciliation`, preventing automatic duplicate posts. Definitively rejected calls and interrupted AI preparation require attention rather than repeated API spending. Failed renders are not automatically rerun on a GPU.
 
@@ -48,3 +48,5 @@ After **all selected platforms confirm publication**, cleanup deletes only that 
 ## Verification
 
 Run the existing test suite plus `tests/test_reels.py`. The Reel tests exercise the whole controller lifecycle using fake providers, interrupted mutations, scoped/resumable deletion, private input filtering, native model graphs, subtitle escaping, scheduling and zero-call free-tier gates. Offline tests do not establish live Kaggle authorization, GPU availability, voice quality or Meta acceptance. A local synthetic two-minute assembly can verify encoding and Hindi subtitle rendering without consuming GPU or paid API calls.
+
+Live setup validation on 2026-12-07: authenticated as `subhajit6`; Gemini script response and 16-second Hindi TTS succeeded; Groq returned 43 Hindi word timings. A private CPU-only Kaggle fixture assembled a 120-second 1080×1920 H.264/AAC video. Anonymous ranged access succeeded, and Instagram processed that signed URL to `FINISHED` in an unpublished Reel container. No social publishing call was made. The fixture used synthetic visuals/silent narration, not a full Wan-generated Reel. The first complete AI-generated Reel and its creative quality remain to be validated after the owner supplies a brief. Meta controls expiration of the unpublished test container.

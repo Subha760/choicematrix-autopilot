@@ -55,10 +55,13 @@ class Client:
                 or (config_dir / 'access_token').exists() or (config_dir / 'kaggle.json').exists()):
             raise ValueError('Kaggle API credential is not installed; no interactive login from the daemon')
         # Kaggle may print authentication instructions; do not expose tokens or invoke browser login.
-        with contextlib.redirect_stdout(io.StringIO()):
-            from kaggle.api.kaggle_api_extended import KaggleApi
-            self.api = KaggleApi()
-            self.api.authenticate()
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                from kaggle.api.kaggle_api_extended import KaggleApi
+                self.api = KaggleApi()
+                self.api.authenticate()
+        except SystemExit:
+            raise ValueError('Kaggle credential is invalid or expired; reconnect the configured account') from None
         actual = self.api.get_config_value('username')
         if not actual or actual.lower() != owner.lower():
             raise ValueError('Kaggle API account does not match the configured owner')
