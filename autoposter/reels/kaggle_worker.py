@@ -210,14 +210,19 @@ def generate_scene(comfy, spec, prompt, index, temp, process):
     raise TimeoutError('Scene exceeded its 30-minute GPU budget')
 
 
+def find_inputs(directory):
+    # Kaggle supports both legacy /input/<slug> and /input/datasets/<owner>/<slug> mounts.
+    sources = list(Path(directory).rglob('render.json'))
+    if len(sources) != 1:
+        raise ValueError('Expected exactly one private input dataset')
+    return sources[0].parent
+
+
 def main():
     if not Path('/kaggle/input').is_dir() or not Path('/kaggle/working').is_dir():
         raise RuntimeError('This worker runs only inside Kaggle, never on the VM')
-    sources = list(Path('/kaggle/input').glob('*/render.json'))
-    if len(sources) != 1:
-        raise ValueError('Expected exactly one private input dataset')
-    source = sources[0].parent
-    plan = json.loads(sources[0].read_text(encoding='utf-8'))
+    source = find_inputs('/kaggle/input')
+    plan = json.loads((source / 'render.json').read_text(encoding='utf-8'))
     if plan.get('version') != 1 or plan.get('duration') != 120 or len(plan.get('scenes', [])) != 12:
         raise ValueError('Invalid render plan')
     def deadline(signum, frame):

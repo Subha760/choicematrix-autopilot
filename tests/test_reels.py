@@ -236,6 +236,18 @@ class ReelTests(unittest.TestCase):
                 kaggle_worker.main()
         run.assert_not_called()
 
+    def test_worker_finds_modern_nested_kaggle_mounts_and_refuses_ambiguous_inputs(self):
+        root = Path(self.temp.name)/'input'
+        source = root/'datasets/owner/private-slug'
+        source.mkdir(parents=True)
+        (source/'render.json').write_text('{}')
+        self.assertEqual(kaggle_worker.find_inputs(root), source)
+        other = root/'legacy-slug'
+        other.mkdir()
+        (other/'render.json').write_text('{}')
+        with self.assertRaises(ValueError):
+            kaggle_worker.find_inputs(root)
+
     def test_private_inputs_whitelist_excludes_keys_and_plan_source(self):
         self.configured()
         job = self.store.enqueue()
