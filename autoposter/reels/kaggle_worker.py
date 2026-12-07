@@ -92,14 +92,20 @@ def timestamp(seconds):
     return f'{centiseconds // 360000}:{centiseconds // 6000 % 60:02}:{centiseconds // 100 % 60:02}.{centiseconds % 100:02}'
 
 
-def subtitles(words, ratio):
-    header = ('[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n'
+def ass_header(emphasis=False):
+    style = ('Style: Default,Noto Sans Devanagari,68,&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,'
+             '1,0,0,0,100,100,0,0,1,3,1,8,90,90,220,1\n' if emphasis else
+             'Style: Default,Noto Sans Devanagari,58,&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,'
+             '0,0,0,0,100,100,0,0,1,3,1,2,80,80,320,1\n')
+    return ('[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n'
         'WrapStyle: 0\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, '
         'OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, '
         'BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n'
-        'Style: Default,Noto Sans Devanagari,58,&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,'
-        '0,0,0,0,100,100,0,0,1,3,1,2,80,80,320,1\n[Events]\n'
+        + style + '[Events]\n'
         'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n')
+
+
+def subtitles(words, ratio):
     lines = []
     for i in range(0, len(words), 5):
         group = words[i:i + 5]
@@ -109,7 +115,42 @@ def subtitles(words, ratio):
         start, end = max(0, group[0]['start'] / ratio), min(120, group[-1]['end'] / ratio)
         if end > start:
             lines.append(f'Dialogue: 0,{timestamp(start)},{timestamp(end)},Default,,0,0,0,,{text}')
-    return header + '\n'.join(lines) + '\n'
+    return ass_header() + '\n'.join(lines) + '\n'
+
+
+def scene_durations(plan):
+    timeline = plan.get('timeline')
+    if not timeline:
+        return [10.0] * len(plan['scenes'])
+    if len(timeline) != len(plan['scenes']):
+        raise ValueError('Scene count and speech timeline disagree')
+    previous, durations = 0.0, []
+    for scene in timeline:
+        start, end = scene['start'], scene['end']
+        if abs(start-previous) > .001 or not 3 <= end-start <= 20:
+            raise ValueError('Invalid or discontinuous narration scene timeline')
+        durations.append(end-start)
+        previous = end
+    if abs(previous-120) > .001:
+        raise ValueError('Speech timeline must cover exactly 120 seconds')
+    return durations
+
+
+def emphasis_titles(timeline):
+    lines = []
+    for scene in timeline:
+        phrases = scene['emphasis']
+        if not isinstance(phrases, list) or len(phrases) != 2:
+            raise ValueError('Each scene requires two short emphasis phrases')
+        halfway = (scene['start']+scene['end']) / 2
+        for start, end, title in [(scene['start'], halfway, phrases[0]), (halfway, scene['end'], phrases[1])]:
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ,?!'\-]{0,37}", title):
+                raise ValueError('Invalid emphasis title markup')
+            parts = title.upper().split()
+            # Only application-owned ASS tags enter the overlay. Never a music credit or model-drawn text.
+            text = (' '.join(parts[:-1]) + ' ' if len(parts)>1 else '') + '{\\c&H0063DDF6&}' + parts[-1]
+            lines.append(f'Dialogue: 0,{timestamp(start+.08)},{timestamp(min(end,start+3.5))},Default,,0,0,0,,{{\\fad(80,100)}}{text}')
+    return ass_header(emphasis=True) + '\n'.join(lines) + '\n'
 
 
 def assemble(temp, source, plan, clips, spec_names, destination):
@@ -120,7 +161,15 @@ def assemble(temp, source, plan, clips, spec_names, destination):
     words = json.loads((source / 'words.json').read_text(encoding='utf-8'))
     ratio = plan['narration_seconds'] / 120
     captions = temp / 'subtitles.ass'
-    captions.write_text(subtitles(words, ratio), encoding='utf-8')
+    mode = plan.get('overlay_mode', 'subtitles')
+    if mode == 'emphasis':
+        if not plan.get('timeline'):
+            raise ValueError('Emphasis titles require a measured speech timeline')
+        captions.write_text(emphasis_titles(plan['timeline']), encoding='utf-8')
+    elif mode == 'subtitles':
+        captions.write_text(subtitles(words, ratio), encoding='utf-8')
+    elif mode != 'none':
+        raise ValueError('Unknown on-screen text mode')
     font_dir = temp / 'fonts'
     font_dir.mkdir(exist_ok=True)
     # Supplied in the private input dataset; this avoids unpinned third-party font downloads.
@@ -129,7 +178,8 @@ def assemble(temp, source, plan, clips, spec_names, destination):
         raise ValueError('Hindi subtitle font is missing')
     shutil.copyfile(font, font_dir / 'Hindi.ttf')
     command = ['ffmpeg', '-v', 'error', '-y', '-i', str(silent), '-i', str(source / 'narration.wav')]
-    filters = f'[0:v]ass=subtitles.ass:fontsdir=fonts[v];[1:a]atempo={ratio:.8f},apad,atrim=0:120,volume=1.0[voice]'
+    video_filter = '[0:v]null[v]' if mode == 'none' else '[0:v]ass=subtitles.ass:fontsdir=fonts[v]'
+    filters = video_filter + f';[1:a]atempo={ratio:.8f},apad,atrim=0:120,volume=1.0[voice]'
     if plan.get('music_url'):
         if not allowed_music(plan['music_url']):
             raise ValueError('Soundtrack URL is not approved')
@@ -146,10 +196,11 @@ def assemble(temp, source, plan, clips, spec_names, destination):
                     out.write(chunk)
         command += ['-stream_loop', '-1', '-i', str(music)]
         filters += (';[2:a]atrim=0:120,asetpts=PTS-STARTPTS,volume=0.10,afade=t=in:d=2,'
-                    'afade=t=out:st=116:d=4[bg];[voice][bg]amix=inputs=2:duration=first:normalize=0,'
-                    'alimiter=limit=0.95[a]')
+                    'afade=t=out:st=116:d=4[bg];[voice]asplit=2[vocal][control];'
+                    '[bg][control]sidechaincompress=threshold=0.03:ratio=8:attack=30:release=400[ducked];'
+                    '[vocal][ducked]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[a]')
     else:
-        filters += ';[voice]alimiter=limit=0.95[a]'
+        filters += ';[voice]loudnorm=I=-16:TP=-1.5:LRA=11[a]'
     command += ['-filter_complex', filters, '-map', '[v]', '-map', '[a]', '-t', '120', '-r', '24',
                 '-c:v', 'libx264', '-preset', 'fast', '-b:v', '2000k', '-maxrate', '2400k', '-bufsize', '4800k',
                 '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', str(destination)]
@@ -161,7 +212,9 @@ def assemble(temp, source, plan, clips, spec_names, destination):
     manifest = dict(version=1, file='reel.mp4', bytes=destination.stat().st_size,
         sha256=hashlib.sha256(destination.read_bytes()).hexdigest(), width=video['width'], height=video['height'],
         duration=float(probe['format']['duration']), video_codec=video['codec_name'], audio_codec=audio['codec_name'],
-        models=spec_names, generated_shots=len(clips), visual_method='short AI shots looped and retimed')
+        models=spec_names, generated_shots=len(clips), visual_method='short AI shots looped and retimed',
+        content_profile=plan.get('content_profile', 'documentary'), voice=plan.get('voice'),
+        overlay_mode=mode, scene_durations=scene_durations(plan) if 'scenes' in plan else [10.0]*len(clips))
     if (manifest['bytes'] > 48 * 1024 * 1024 or not 119.5 <= manifest['duration'] <= 120.5
             or video['width'] != 1080 or video['height'] != 1920 or video['codec_name'] != 'h264'
             or audio['codec_name'] != 'aac'):
@@ -169,7 +222,7 @@ def assemble(temp, source, plan, clips, spec_names, destination):
     (destination.parent / 'manifest.json').write_text(json.dumps(manifest))
 
 
-def generate_scene(comfy, spec, prompt, index, temp, process):
+def generate_scene(comfy, spec, prompt, index, temp, process, duration=10):
     graph = workflow(spec, prompt, 7602026 + index * 997, f'scene{index:02}')
     response = requests.post(BASE + '/prompt', json={'prompt': graph}, timeout=60)
     response.raise_for_status()
@@ -197,7 +250,7 @@ def generate_scene(comfy, spec, prompt, index, temp, process):
             run(['ffmpeg', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', str(listing),
                  '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-r', str(spec['fps']), str(raw)])
             clip = temp / f'clip{index:02}.mp4'
-            run(['ffmpeg', '-v', 'error', '-y', '-stream_loop', '-1', '-i', str(raw), '-t', '10',
+            run(['ffmpeg', '-v', 'error', '-y', '-stream_loop', '-1', '-i', str(raw), '-t', f'{duration:.8f}',
                  '-vf', 'setpts=1.5*PTS,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1',
                  '-r', '24', '-an', '-c:v', 'libx264', '-preset', 'fast', '-crf', '23', '-pix_fmt', 'yuv420p', str(clip)])
             for path in paths:
@@ -225,6 +278,7 @@ def main():
     plan = json.loads((source / 'render.json').read_text(encoding='utf-8'))
     if plan.get('version') != 1 or plan.get('duration') != 120 or len(plan.get('scenes', [])) != 12:
         raise ValueError('Invalid render plan')
+    durations = scene_durations(plan)
     def deadline(signum, frame):
         raise TimeoutError('Total free GPU budget exhausted')
     signal.signal(signal.SIGALRM, deadline)
@@ -265,7 +319,7 @@ def main():
             for index, prompt in enumerate(plan['scenes']):
                 print(f'Rendering scene {index+1}/12 using {spec["name"]}', flush=True)
                 try:
-                    clip = generate_scene(comfy, spec, prompt, index, temp, process)
+                    clip = generate_scene(comfy, spec, prompt, index, temp, process, durations[index])
                 except RuntimeError:
                     # Only one fallback, not an endless loop or a paid provider switch.
                     if spec != SPECS[0] or process.poll() is not None:
@@ -273,7 +327,7 @@ def main():
                     requests.post(BASE + '/free', json={'unload_models': True, 'free_memory': True}, timeout=30)
                     spec = SPECS[1]
                     download_models(comfy, spec)
-                    clip = generate_scene(comfy, spec, prompt, index, temp, process)
+                    clip = generate_scene(comfy, spec, prompt, index, temp, process, durations[index])
                 clips.append(clip)
                 used.append(spec['name'])
             process.terminate()

@@ -35,6 +35,17 @@ def validate(config):
     for name in ('gemini_model', 'tts_model', 'voice'):
         if not re.fullmatch(r'[a-zA-Z0-9._-]{1,80}', config.get(name, '')):
             raise ValueError(f'Invalid {name}')
+    if config.get('content_profile', 'documentary') not in ('documentary', 'mythology_cutout'):
+        raise ValueError('Unknown Reel content profile')
+    if config.get('overlay_mode', 'subtitles') not in ('subtitles', 'emphasis', 'none'):
+        raise ValueError('Unknown on-screen text mode')
+    if config.get('overlay_mode') == 'emphasis' and config.get('content_profile') != 'mythology_cutout':
+        raise ValueError('Emphasis overlays require the structured mythology storyboard')
+    if not re.fullmatch(r'[a-z0-9-]{0,50}', config.get('story_id', '')):
+        raise ValueError('Invalid mythology story ID')
+    if config.get('content_profile') == 'mythology_cutout' and (
+            config['voice'] != 'Charon' or not config['tts_model'].startswith('gemini-3.8-')):
+        raise ValueError('The mythology profile requires Gemini 3.8 TTS with Charon for per-beat delivery')
     if config['enabled'] and (not config['brief'].strip() or not config['kaggle_owner']
                               or not config['free_api_projects_confirmed']):
         raise ValueError('Set the brief, correct Kaggle account and confirmed free API projects before enabling')
@@ -49,14 +60,14 @@ class Store:
 
     def config(self):
         template = json.loads((self.root / 'reels.example.json').read_text(encoding='utf-8'))
-        return validate(self.db.read('config', template))
+        return validate({**template, **self.db.read('config', template)})
 
     def configure(self, **changes):
         initial = self.config()
         with self.db.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute("SELECT payload FROM documents WHERE name='config'").fetchone()
-            config = json.loads(row[0]) if row else initial
+            config = {**initial, **json.loads(row[0])} if row else initial
             config.update(changes)
             validate(config)
             db.execute("INSERT INTO documents VALUES ('config',?,1) ON CONFLICT(name) "
@@ -101,7 +112,7 @@ class Store:
         config = self.config()
         mode = 'weekly schedule on' if config['enabled'] else ('weekly schedule off' if config['brief'].strip() else 'waiting for your brief')
         lines = ['Hindi Reels: ' + mode,
-                 '120 seconds · Gemini Hindi voice · Groq subtitles · AI-selected music',
+                 f"120 seconds · Gemini {config['voice']} Hindi voice · Groq timing · AI-selected music",
                  'Rendering: ComfyUI / Wan 2.2 on Kaggle; no VM video rendering',
                  'Automatic publishing: ' + ('on' if config['auto_publish'] else 'off'),
                  'Kaggle account: ' + (config['kaggle_owner'] or 'connection required')]

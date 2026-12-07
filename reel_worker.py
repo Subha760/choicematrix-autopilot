@@ -15,13 +15,16 @@ def main():
     parser.add_argument('--online', action='store_true')
     parser.add_argument('--configure', help='JSON object with configuration changes (never credentials)')
     parser.add_argument('--command', help='Owner command, e.g. "reels" or "reel create"')
+    parser.add_argument('--list-stories', action='store_true', help='List available mythology evidence records')
     args = parser.parse_args()
     os.umask(0o077)
     load_env()
     store = get_store()
     if args.configure:
         store.configure(**json.loads(args.configure))
-    if args.command:
+    if args.list_stories:
+        print(handle('reel stories', store))
+    elif args.command:
         print(handle(args.command, store))
     elif args.preflight:
         results = preflight(store.config(), online=args.online)

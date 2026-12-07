@@ -4,6 +4,7 @@ from .controller import get_store
 
 
 HELP = ('Reel controls\n/reels — status\n/reel brief <topic and style> — save your brief\n'
+        '/reel stories — approved mythology topics\n/reel story <id> — select a mythology story\n'
         '/reel create — queue one Reel\n/reel publish <job-id> — publish a ready Reel\n'
         '/reel schedule on — enable one weekly Reel and automatic publishing\n'
         '/reel schedule off — pause weekly generation and automatic publishing\n'
@@ -14,11 +15,22 @@ def handle(text, store=None):
     store = store or get_store()
     if text in ('reels', 'reel', 'reel status'):
         return store.status_text() + '\n\n' + HELP
+    if text == 'reel stories' or text.startswith('reel story '):
+        from .storytelling import sources
+        catalog = sources(store.root)
+        if text == 'reel stories':
+            return 'Available evidence records:\n' + '\n'.join(f"{s['id']} — {s['title']}" for s in catalog.values())
+        selected = text[len('reel story '):].strip()
+        if selected not in catalog:
+            raise ValueError('Choose an approved story ID from /reel stories')
+        store.configure(content_profile='mythology_cutout', voice='Charon', overlay_mode='emphasis',
+                        story_id=selected, brief='An original Hindi mythology explainer: ' + catalog[selected]['title'])
+        return 'Story selected. Charon will narrate with per-beat emotion. Use /reel create to prepare it.'
     if text.startswith('reel brief '):
         brief = text[len('reel brief '):].strip()
         if not brief:
             raise ValueError('Provide your topic and video style')
-        store.configure(brief=brief)
+        store.configure(brief=brief, story_id='')
         return 'Reel brief saved. Use /reel create for one video, or /reel schedule on for weekly automatic posting.'
     if text == 'reel create':
         job = store.enqueue()

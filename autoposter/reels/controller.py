@@ -45,6 +45,12 @@ def preflight(config, online=False, client_factory=Client):
                    hindi_font=(ROOT / 'fonts/NotoSansDevanagari-Regular.ttf').is_file(),
                    reviewed_text_model=config['gemini_model'] in ai.TEXT_MODELS,
                    reviewed_tts_model=config['tts_model'] in ai.TTS_MODELS)
+    if config.get('content_profile') == 'mythology_cutout':
+        try:
+            catalog = ai.storytelling.sources(ROOT)
+            results['mythology_evidence'] = not config.get('story_id') or config['story_id'] in catalog
+        except (ValueError, OSError, KeyError):
+            results['mythology_evidence'] = False
     for platform in config['platforms']:
         fields = {'ig': ('META_PAGE_TOKEN', 'IG_USER_ID'), 'fb': ('META_PAGE_TOKEN', 'FB_PAGE_ID'),
                   'threads': ('THREADS_ACCESS_TOKEN', 'THREADS_USER_ID')}[platform]

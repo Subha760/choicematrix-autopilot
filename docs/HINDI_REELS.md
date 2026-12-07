@@ -1,5 +1,7 @@
 # Hindi Reels on free Kaggle compute
 
+For the illustrated mythology format, Gemini **Charon** delivery, reference analysis and corrected stage contracts, see [MYTHOLOGY_PIPELINE.md](MYTHOLOGY_PIPELINE.md). That profile uses source-constrained storyboards, reusable character descriptions, per-beat emotion metadata, measured scene durations and short emphasis titles. Flow MCP and Antigravity are not required.
+
 The VM is a controller only. Gemini writes the Hindi script and narration, Groq Whisper supplies word timestamps, and Gemini chooses an instrumental track ID from the existing approved music catalog. Private Kaggle batch jobs run the tested native ComfyUI / Wan 2.2 TI2V 5B workflow, then FFmpeg assembles the Reel, subtitles and soundtrack. Wan 2.1 T2V 1.3B is a bounded fallback if native scene generation fails. No API keys are included in Kaggle sources, datasets or outputs.
 
 The preset produces a 120-second, 1080×1920 H.264/AAC file below 48 MiB. It generates twelve short 480×832 shots with 49 frames each, then loops and slows each to ten seconds. This is a montage, not a continuous two-minute generated scene. Upscaling does not add native 1080p detail. The models have passed short clip tests; a complete GPU-generated two-minute Reel still requires validation with the chosen brief.
