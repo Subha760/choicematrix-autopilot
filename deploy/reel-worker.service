@@ -1,0 +1,23 @@
+[Unit]
+Description=Choicematrix Hindi Reel controller (Kaggle rendering)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/choicematrix-autopilot
+ExecStart=/home/ubuntu/autopilot-upgrade/reels-venv/bin/python -u reel_worker.py --daemon
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=240
+UMask=0077
+Environment=PYTHONUNBUFFERED=1
+NoNewPrivileges=true
+PrivateTmp=true
+Nice=10
+CPUQuota=20%
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

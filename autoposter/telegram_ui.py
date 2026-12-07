@@ -4,14 +4,14 @@ import re
 import time
 from . import review
 
-MENU_VERSION = 1
+MENU_VERSION = 2
 BUTTONS = {"📋 Status": "/status", "☀️ Afternoon post": "/afternoon", "🌙 Evening post": "/evening",
            "♻️ Recreate afternoon": "/recreate_afternoon", "♻️ Recreate evening": "/recreate_evening",
-           "🩺 Health": "/health", "❓ Help": "/help"}
+           "🩺 Health": "/health", "❓ Help": "/help", "🎬 Reels": "/reels"}
 COMMANDS = [("status", "View today's posts"), ("afternoon", "Show afternoon post"),
             ("evening", "Show evening post"), ("recreate_afternoon", "Create a new afternoon version"),
             ("recreate_evening", "Create a new evening version"), ("health", "Check system and accounts"),
-            ("help", "Show controls and help")]
+            ("help", "Show controls and help"), ("reels", "Hindi Reel status and controls")]
 
 
 def normalize_command(text):
@@ -24,13 +24,14 @@ def normalize_command(text):
 
 def menu_keyboard():
     return {"keyboard": [["📋 Status", "☀️ Afternoon post", "🌙 Evening post"],
-                         ["♻️ Recreate afternoon", "♻️ Recreate evening"], ["🩺 Health", "❓ Help"]],
+                         ["♻️ Recreate afternoon", "♻️ Recreate evening"], ["🎬 Reels", "🩺 Health", "❓ Help"]],
             "resize_keyboard": True, "is_persistent": True, "input_field_placeholder": "Choose a post or an action"}
 
 
 def install_menu(app, *, force=False):
     store = app.state_store()
-    if not force and store.read("telegram_menu", {}).get("version") == MENU_VERSION:
+    previous = store.read("telegram_menu", {}).get("version")
+    if not force and previous == MENU_VERSION:
         return
     owner = app.getenv("TG_APPROVER_ID", True)
     if not app.telegram("setMyCommands", {"scope": json.dumps({"type": "chat", "chat_id": owner}),
@@ -38,6 +39,10 @@ def install_menu(app, *, force=False):
         raise RuntimeError("Telegram did not accept the command menu")
     if not app.telegram("setChatMenuButton", {"chat_id": owner, "menu_button": json.dumps({"type": "commands"})}):
         raise RuntimeError("Telegram did not accept the menu button")
+    if previous and not force:
+        # Upgrade the command list quietly. The reply keyboard refreshes on the next owner reply.
+        store.write("telegram_menu", {"version": MENU_VERSION})
+        return
     sent = app.telegram("sendMessage", {"chat_id": owner,
         "text": "Your controls are ready below. Open a post to edit its caption, change music, switch its design or stop it.",
         "reply_markup": json.dumps(menu_keyboard(), ensure_ascii=False)})

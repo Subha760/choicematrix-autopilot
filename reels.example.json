@@ -1,0 +1,17 @@
+{
+  "enabled": false,
+  "auto_publish": false,
+  "brief": "",
+  "kaggle_owner": "",
+  "free_api_projects_confirmed": false,
+  "duration_seconds": 120,
+  "scene_count": 12,
+  "platforms": ["ig", "fb"],
+  "weekday": 6,
+  "time_ist": "18:00",
+  "gemini_model": "gemini-3.5-flash-lite",
+  "tts_model": "gemini-3.8-flash-lite-tts",
+  "voice": "Kore",
+  "gpu_budget_seconds": 10800,
+  "weekly_gpu_budget_seconds": 18000
+}

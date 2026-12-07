@@ -1,0 +1,3 @@
+# Separate controller environment; no Torch, ComfyUI, FFmpeg or video models on the VM.
+requests==2.34.2
+kaggle==2.2.5
