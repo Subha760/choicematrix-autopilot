@@ -197,6 +197,15 @@ def dispatch_update(update, posts, settings, now=None):
             tg_api('sendMessage', {'chat_id': owner, 'text': prompted})
             return
         text = telegram_ui.normalize_command(message.get('text', '').strip())
+        if text in ('reel', 'reels') or text.startswith('reel '):
+            from autoposter.reels.commands import handle as reel_command
+            try:
+                result = reel_command(text)
+            except ValueError as exc:
+                result = str(exc)
+            tg_api('sendMessage', {'chat_id': owner, 'text': result,
+                                  'reply_markup': json.dumps(telegram_ui.menu_keyboard(), ensure_ascii=False)})
+            return
         music_command = re.fullmatch(r'music\s+([a-z0-9-]+)', text)
         if text == 'music' or text.startswith('music '):
             reply_id = message.get('reply_to_message', {}).get('message_id')

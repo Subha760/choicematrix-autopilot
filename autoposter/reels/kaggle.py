@@ -1,0 +1,163 @@
+"""Owner-checked private jobs. Never downloads the Reel to the VM or uploads API secrets."""
+import contextlib
+import io
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+from urllib.parse import urlparse
+import requests
+
+
+def safe_output_url(url):
+    parsed = urlparse(url)
+    host = parsed.hostname or ''
+    return (parsed.scheme == 'https' and not parsed.username and not parsed.password
+            and parsed.port in (None, 443) and (host == 'storage.googleapis.com'
+            or host.endswith('.storage.googleapis.com') or host.endswith('.googleusercontent.com')))
+
+
+def check_manifest(value):
+    if (not isinstance(value, dict) or value.get('version') != 1 or value.get('file') != 'reel.mp4'
+            or value.get('video_codec') != 'h264' or value.get('audio_codec') != 'aac'
+            or value.get('width') != 1080 or value.get('height') != 1920
+            or type(value.get('duration')) not in (float, int) or not 119.5 <= value['duration'] <= 120.5
+            or type(value.get('bytes')) is not int or not 1000 <= value['bytes'] <= 48 * 1024 * 1024
+            or not re.fullmatch(r'[a-f0-9]{64}', value.get('sha256', ''))):
+        raise ValueError('Kaggle output failed the Reel media contract')
+    return value
+
+
+class Client:
+    def __init__(self, owner):
+        if not owner:
+            raise ValueError('Choose the correct Kaggle account first')
+        config_dir = Path(os.getenv('KAGGLE_CONFIG_DIR') or Path.home() / '.kaggle')
+        if not (os.getenv('KAGGLE_API_TOKEN') or (os.getenv('KAGGLE_USERNAME') and os.getenv('KAGGLE_KEY'))
+                or (config_dir / 'access_token').exists() or (config_dir / 'kaggle.json').exists()):
+            raise ValueError('Kaggle API credential is not installed; no interactive login from the daemon')
+        # Kaggle may print authentication instructions; do not expose tokens or invoke browser login.
+        with contextlib.redirect_stdout(io.StringIO()):
+            from kaggle.api.kaggle_api_extended import KaggleApi
+            self.api = KaggleApi()
+            self.api.authenticate()
+        actual = self.api.get_config_value('username')
+        if not actual or actual.lower() != owner.lower():
+            raise ValueError('Kaggle API account does not match the configured owner')
+        self.owner = owner
+
+    def owned(self, job, kind):
+        if not re.fullmatch(r'[a-f0-9]{20}', job['id']):
+            raise ValueError('Invalid job identity')
+        prefix = 'cm-reel-' if kind == 'kernel' else 'cm-reel-input-'
+        expected = self.owner + '/' + prefix + job['id']
+        if job.get(kind) != expected:
+            raise ValueError('Refusing to access a resource outside this app-owned job')
+        return expected
+
+    def upload_inputs(self, job, folder):
+        ref = self.owned(job, 'dataset')
+        # Copy ONLY the three prepared inputs, not arbitrary .env files or source trees.
+        private = Path(folder) / 'upload'
+        private.mkdir(exist_ok=True)
+        allowed = {'render.json', 'words.json', 'narration.wav', 'Hindi.ttf', 'dataset-metadata.json'}
+        if any(p.name not in allowed or not p.is_file() for p in private.iterdir()):
+            raise ValueError('Unexpected file in private upload staging directory; refusing upload')
+        for name in ('render.json', 'words.json', 'narration.wav', 'Hindi.ttf'):
+            shutil.copyfile(Path(folder) / name, private / name)
+        (private / 'dataset-metadata.json').write_text(json.dumps({
+            'id': ref, 'title': 'CM Reel Input ' + job['id'],
+            'licenses': [{'name': 'other'}], 'isPrivate': True}), encoding='utf-8')
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = self.api.dataset_create_new(str(private), public=False, quiet=True,
+                                                  convert_to_csv=False)
+        if getattr(result, 'error', None):
+            raise RuntimeError('Kaggle rejected private inputs')
+
+    def inputs_ready(self, job):
+        return self.api.dataset_status(self.owned(job, 'dataset')).lower() in ('ready', 'complete')
+
+    def submit(self, job, folder, root):
+        ref = self.owned(job, 'kernel')
+        source = Path(folder) / 'kernel'
+        source.mkdir(exist_ok=True)
+        shutil.copyfile(Path(root) / 'autoposter/reels/kaggle_worker.py', source / 'worker.py')
+        metadata = {'id': ref, 'title': 'CM Reel ' + job['id'], 'code_file': 'worker.py',
+                    'language': 'python', 'kernel_type': 'script', 'is_private': True,
+                    'enable_gpu': True, 'enable_internet': True, 'dataset_sources': [job['dataset']],
+                    'kernel_sources': [], 'competition_sources': [],
+                    'machine_shape': 'NvidiaTeslaT4'}
+        (source / 'kernel-metadata.json').write_text(json.dumps(metadata), encoding='utf-8')
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = self.api.kernels_push(str(source), timeout=str(job['config']['gpu_budget_seconds']), acc='NvidiaTeslaT4')
+        if getattr(result, 'error', None):
+            raise RuntimeError('Kaggle rejected the render job')
+        return getattr(result, 'version_number', None)
+
+    def status(self, job):
+        result = self.api.kernels_status(self.owned(job, 'kernel'))
+        return result.status.name.lower()
+
+    def outputs(self, job):
+        from kagglesdk.kernels.types.kernels_api_service import ApiListKernelSessionOutputRequest
+        owner, slug = self.owned(job, 'kernel').split('/')
+        request = ApiListKernelSessionOutputRequest()
+        request.user_name, request.kernel_slug = owner, slug
+        request.page_size = 100
+        with self.api.build_kaggle_client() as api:
+            response = api.kernels.kernels_api_client.list_kernel_session_output(request)
+        outputs = {}
+        for item in response.files or []:
+            if item.file_name in ('reel.mp4', 'manifest.json'):
+                if not safe_output_url(item.url):
+                    raise ValueError('Kaggle output URL is outside the approved storage hosts')
+                outputs[item.file_name] = item.url
+        return outputs
+
+    def result(self, job):
+        outputs = self.outputs(job)
+        if set(outputs) != {'reel.mp4', 'manifest.json'}:
+            raise ValueError('Kaggle did not produce the complete Reel')
+        # JSON only. The video remains on Kaggle storage.
+        with requests.get(outputs['manifest.json'], stream=True, allow_redirects=False,
+                          timeout=(10, 30)) as response:
+            response.raise_for_status()
+            raw = b''
+            for chunk in response.iter_content(4096):
+                raw += chunk
+                if len(raw) > 16384:
+                    raise ValueError('Output manifest exceeds 16KB')
+        manifest = check_manifest(json.loads(raw))
+        # Prove an unauthenticated fetch works before passing the URL to Meta.
+        with requests.get(outputs['reel.mp4'], headers={'Range': 'bytes=0-0'}, stream=True,
+                          allow_redirects=False, timeout=(10, 30)) as response:
+            if response.status_code not in (200, 206):
+                raise ValueError('Temporary video is not anonymously accessible')
+            total = response.headers.get('Content-Range', '').rsplit('/', 1)[-1]
+            size = total if total.isdigit() else response.headers.get('Content-Length', '')
+            if not size.isdigit() or int(size) != manifest['bytes']:
+                raise ValueError('Remote video size disagrees with the render manifest')
+        return manifest, outputs['reel.mp4']
+
+    def cleanup(self, job, save):
+        # No user notebooks, benchmark notebooks or unrelated datasets can be deleted here.
+        if job.get('status') != 'cleaning' or not all(
+                job.get(p, {}).get('status') == 'published' for p in job['config']['platforms']):
+            raise ValueError('Cleanup requires confirmed publication on every selected platform')
+        for kind in ('kernel', 'dataset'):
+            ref = self.owned(job, kind)
+            if job['cleanup'].get(kind):
+                continue
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    if kind == 'kernel':
+                        self.api.kernels_delete(ref, no_confirm=True)
+                    else:
+                        owner, slug = ref.split('/')
+                        self.api.dataset_delete(owner, slug, no_confirm=True)
+            except Exception as exc:
+                if getattr(getattr(exc, 'response', None), 'status_code', None) != 404:
+                    raise
+            job['cleanup'][kind] = True
+            save(job)
