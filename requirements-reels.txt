@@ -1,0 +1,5 @@
+# Separate controller environment; no Torch, ComfyUI, FFmpeg or video models on the VM.
+requests==2.34.2
+kaggle==2.2.5
+# Kaggle's SDK imports six but does not declare it in this release.
+six==1.17.0

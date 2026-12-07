@@ -24,3 +24,4 @@ state/worker.lock
 state/backups/
 .runtime/
 artifacts/
+state/reels/

@@ -58,6 +58,20 @@ class TelegramControlTests(unittest.TestCase):
                 ui.install_menu(app)
         self.assertEqual(app.state_store().read('telegram_menu', {}), {})
 
+    def test_reel_menu_upgrade_is_quiet_and_owner_command_is_authorized(self):
+        app.state_store().write('telegram_menu', {'version': 1})
+        with patch.object(app, 'telegram', side_effect=[True, True]) as api:
+            ui.install_menu(app)
+        self.assertEqual([c.args[0] for c in api.call_args_list], ['setMyCommands', 'setChatMenuButton'])
+        with patch('autoposter.reels.commands.handle', return_value='Reels ready') as handler, \
+             patch.object(daemon, 'tg_api') as api:
+            daemon.dispatch_update(self.message('/reels', sender=777), {}, SETTINGS, NOW)
+            handler.assert_not_called()
+            api.assert_not_called()
+            daemon.dispatch_update(self.message('🎬 Reels'), {}, SETTINGS, NOW)
+        handler.assert_called_once_with('reels')
+        self.assertEqual(api.call_args.args[1]['text'], 'Reels ready')
+
     def test_slash_and_bottom_preview_commands_use_correct_slot(self):
         entry = self.example('pending')
         entry.update(date='2026-10-15_afternoon', slot='afternoon')
