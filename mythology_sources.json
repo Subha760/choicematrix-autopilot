@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "stories": [
+    {
+      "id": "hanuman-tail-fire",
+      "title": "Why Hanuman's burning tail did not hurt him",
+      "kind": "scriptural_narrative",
+      "attribution": "Valmiki Ramayana, Sundara Kanda, Sarga 53",
+      "url": "https://valmikiramayan.net/utf8/sundara/sarga53/sundarasans53.htm",
+      "context_phrase": "वाल्मीकि रामायण के अनुसार",
+      "evidence": "Ravana orders Hanuman's tail burned. Hearing the news, Sita prays that Agni should be cool to Hanuman. The wind also blows coolly. Hanuman notices that the flames cause no pain and reflects on Sita's compassion, Rama's power, and the fire god's relationship with his father, the wind god. These are events and explanations within the epic narrative, not a scientific claim about fire resistance.",
+      "avoid": "Do not invent a fireproof biological explanation, a medical lesson, new boons, Sanskrit quotations, or verse numbers beyond the supplied Sarga. Do not add the later fear for Sita unless a separate Sarga source is added."
+    },
+    {
+      "id": "rama-parashurama-bow",
+      "title": "Rama, Parashurama and the bow of Vishnu",
+      "kind": "scriptural_narrative",
+      "attribution": "Valmiki Ramayana, Bala Kanda, Sarga 76",
+      "url": "https://sanskritdocuments.org/sites/valmikiramayan/baala/sarga76/balasans76.htm",
+      "context_phrase": "वाल्मीकि रामायण के अनुसार",
+      "evidence": "Rama takes and strings Parashurama's bow and fits an arrow. He offers a choice involving Parashurama's power of movement or the heavenly worlds earned through austerities. Parashurama asks that his movement be spared so he can retire to Mahendra, and that the earned worlds be the arrow's target. He recognizes Rama as Vishnu. Rama releases the arrow accordingly. The episode is not a killing of Parashurama.",
+      "avoid": "Do not mix the Lakshmana-Parashurama exchange from a different telling into this Sarga, invent combat injuries, claim Parashurama dies, or invent verse numbers."
+    },
+    {
+      "id": "utpanna-ekadashi",
+      "title": "The traditional story of Ekadashi Devi and Mura",
+      "kind": "devotional_tradition",
+      "attribution": "Utpanna Ekadashi tradition, ISKCON Newtown retelling",
+      "url": "https://iskconnewtown.com/utpanna-ekadasi/",
+      "context_phrase": "वैष्णव परंपरा की इस कथा में",
+      "evidence": "The temple's devotional retelling connects Utpanna Ekadashi with a goddess emerging from Vishnu to overcome the demon Mura, and with the significance of Ekadashi observance. The site's attribution is Bhavishya Uttara Purana. Other retellings give different source attributions; this record does not establish a critical edition or exact chapter. Present it as a devotional tradition with the temple retelling named.",
+      "avoid": "Do not assert a verified Padma Purana chapter, invent Sanskrit verses or precise battle durations, or promise health, money or salvation as an empirically guaranteed result of fasting."
+    },
+    {
+      "id": "tirupati-neela-tradition",
+      "title": "The Neela Devi tradition associated with Tirumala hair offerings",
+      "kind": "regional_tradition",
+      "attribution": "Neela Devi local tradition; distinguish it from TTD's description of the offering",
+      "url": "https://aalayakatha.com/temple/tirumala-venkateswara",
+      "corroboration_url": "https://www.tirumala.org/Documents/202103221622262174.pdf",
+      "context_phrase": "एक स्थानीय लोककथा के अनुसार",
+      "evidence": "A local retelling relates that Neela Devi offers her hair to cover a loss of hair on Srinivasa's head, linking devotees' tonsure to her gift. This is a folk explanation, not a verified verse citation. TTD's own document describes pilgrims' tonsure as an offering to Lord Venkateswara. Retell the legend with that distinction; do not reverse the temple's description of the actual practice.",
+      "avoid": "Do not present 'the hair is not offered to Balaji' as fact, invent Venkatachala Mahatmya chapter numbers, or claim the local retelling is the only Hindu tradition."
+    }
+  ]
+}
