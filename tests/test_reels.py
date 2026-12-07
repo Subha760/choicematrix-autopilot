@@ -2,6 +2,7 @@
 import copy
 import json
 import tempfile
+import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -188,9 +189,23 @@ class ReelTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 kaggle.check_manifest(dict(MANIFEST, **change))
         self.assertTrue(kaggle.safe_output_url('https://storage.googleapis.com/bucket/video?signature=123'))
+        self.assertTrue(kaggle.safe_output_url('https://www.kaggleusercontent.com/private-output/reel.mp4'))
         for url in ('http://storage.googleapis.com/file', 'https://storage.googleapis.com.attacker.test/a',
                     'https://user:pass@storage.googleapis.com/a', 'https://127.0.0.1/a'):
             self.assertFalse(kaggle.safe_output_url(url))
+
+    def test_output_redirects_stay_on_official_hosts(self):
+        first = Mock(status_code=302, headers={'Location':'https://storage.googleapis.com/bucket/reel.mp4'})
+        final = Mock(status_code=206)
+        with patch.object(kaggle.requests, 'get', side_effect=[first, final]) as get:
+            self.assertIs(kaggle.fetch_output('https://www.kaggleusercontent.com/output', {'Range':'bytes=0-0'}), final)
+        first.close.assert_called_once()
+        self.assertEqual(get.call_args.kwargs['headers'], {'Range':'bytes=0-0'})
+        first = Mock(status_code=302, headers={'Location':'https://127.0.0.1/private'})
+        with patch.object(kaggle.requests, 'get', return_value=first) as get:
+            with self.assertRaises(ValueError):
+                kaggle.fetch_output('https://www.kaggleusercontent.com/output')
+        self.assertEqual(get.call_count, 1)
 
     def test_free_gate_prevents_api_call_and_unknown_model_prevents_paid_fallback(self):
         config = self.store.config()
@@ -201,6 +216,18 @@ class ReelTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ai.generate(config, lambda *a: 'key', 'script')
         post.assert_not_called()
+
+    def test_kaggle_login_checks_owner_and_converts_expired_auth_to_setup_error(self):
+        api = Mock()
+        api.get_config_value.return_value = 'different-account'
+        fake = SimpleNamespace(KaggleApi=lambda: api)
+        with patch.dict(sys.modules, {'kaggle.api.kaggle_api_extended':fake}), \
+             patch.dict('os.environ', {'KAGGLE_API_TOKEN':'fixture-only'}):
+            with self.assertRaisesRegex(ValueError, 'does not match'):
+                kaggle.Client('owner')
+            api.authenticate.side_effect = SystemExit(1)
+            with self.assertRaisesRegex(ValueError, 'expired'):
+                kaggle.Client('owner')
 
     def test_latest_tts_interactions_transcript_contains_no_spoken_stage_directions(self):
         config = self.configured()

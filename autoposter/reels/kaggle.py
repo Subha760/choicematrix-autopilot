@@ -6,7 +6,7 @@ import os
 import re
 import shutil
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
 import requests
 
 
@@ -15,7 +15,24 @@ def safe_output_url(url):
     host = parsed.hostname or ''
     return (parsed.scheme == 'https' and not parsed.username and not parsed.password
             and parsed.port in (None, 443) and (host == 'storage.googleapis.com'
-            or host.endswith('.storage.googleapis.com') or host.endswith('.googleusercontent.com')))
+            or host.endswith('.storage.googleapis.com') or host.endswith('.googleusercontent.com')
+            or host in ('kaggleusercontent.com', 'www.kaggleusercontent.com')))
+
+
+def fetch_output(url, headers=None):
+    """Follow only official storage redirects, never arbitrary hosts from a Location header."""
+    for _ in range(5):
+        if not safe_output_url(url):
+            raise ValueError('Kaggle output redirect is outside the approved storage hosts')
+        response = requests.get(url, headers=headers, stream=True, allow_redirects=False, timeout=(10, 30))
+        if response.status_code not in (301, 302, 303, 307, 308):
+            return response
+        location = response.headers.get('Location')
+        response.close()
+        if not location:
+            raise ValueError('Kaggle output redirect has no destination')
+        url = urljoin(url, location)
+    raise ValueError('Too many Kaggle output redirects')
 
 
 def check_manifest(value):
@@ -38,10 +55,13 @@ class Client:
                 or (config_dir / 'access_token').exists() or (config_dir / 'kaggle.json').exists()):
             raise ValueError('Kaggle API credential is not installed; no interactive login from the daemon')
         # Kaggle may print authentication instructions; do not expose tokens or invoke browser login.
-        with contextlib.redirect_stdout(io.StringIO()):
-            from kaggle.api.kaggle_api_extended import KaggleApi
-            self.api = KaggleApi()
-            self.api.authenticate()
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                from kaggle.api.kaggle_api_extended import KaggleApi
+                self.api = KaggleApi()
+                self.api.authenticate()
+        except SystemExit:
+            raise ValueError('Kaggle credential is invalid or expired; reconnect the configured account') from None
         actual = self.api.get_config_value('username')
         if not actual or actual.lower() != owner.lower():
             raise ValueError('Kaggle API account does not match the configured owner')
@@ -120,8 +140,7 @@ class Client:
         if set(outputs) != {'reel.mp4', 'manifest.json'}:
             raise ValueError('Kaggle did not produce the complete Reel')
         # JSON only. The video remains on Kaggle storage.
-        with requests.get(outputs['manifest.json'], stream=True, allow_redirects=False,
-                          timeout=(10, 30)) as response:
+        with fetch_output(outputs['manifest.json']) as response:
             response.raise_for_status()
             raw = b''
             for chunk in response.iter_content(4096):
@@ -130,15 +149,15 @@ class Client:
                     raise ValueError('Output manifest exceeds 16KB')
         manifest = check_manifest(json.loads(raw))
         # Prove an unauthenticated fetch works before passing the URL to Meta.
-        with requests.get(outputs['reel.mp4'], headers={'Range': 'bytes=0-0'}, stream=True,
-                          allow_redirects=False, timeout=(10, 30)) as response:
+        with fetch_output(outputs['reel.mp4'], headers={'Range': 'bytes=0-0'}) as response:
             if response.status_code not in (200, 206):
                 raise ValueError('Temporary video is not anonymously accessible')
             total = response.headers.get('Content-Range', '').rsplit('/', 1)[-1]
             size = total if total.isdigit() else response.headers.get('Content-Length', '')
             if not size.isdigit() or int(size) != manifest['bytes']:
                 raise ValueError('Remote video size disagrees with the render manifest')
-        return manifest, outputs['reel.mp4']
+            video_url = response.url
+        return manifest, video_url
 
     def cleanup(self, job, save):
         # No user notebooks, benchmark notebooks or unrelated datasets can be deleted here.
