@@ -9,7 +9,7 @@ import wave
 from pathlib import Path
 import requests
 from autoposter.music import load_catalog, apply_description_credit, SENSITIVE
-from . import storytelling, timing
+from . import storytelling, timing, reference_visuals
 from .http import post
 
 GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models/'
@@ -123,6 +123,8 @@ def prepare(config, getenv, root, folder):
         raise ValueError('Confirm free API projects before preparing a Reel')
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
+    if config.get('visual_direction') == reference_visuals.DIRECTION and not (folder/'visual_storyboard.json').is_file():
+        raise ValueError('Reference-led visuals need designed keyframes before AI preparation; no static fallback')
     tracks = load_catalog(Path(root))
     mythology = config.get('content_profile') == 'mythology_cutout'
     catalog = storytelling.sources(root) if mythology else None
@@ -217,6 +219,7 @@ def prepare(config, getenv, root, folder):
                   budget_seconds=config['gpu_budget_seconds'], overlay_mode=config.get('overlay_mode', 'subtitles'),
                   timeline=alignment['scenes'] if alignment else None,
                   content_profile=config.get('content_profile', 'documentary'), voice=config['voice'])
+    render = reference_visuals.apply(render, config, folder, script_hash)
     (folder / 'render.json').write_text(json.dumps(render, ensure_ascii=False), encoding='utf-8')
     shutil.copyfile(Path(root) / 'fonts/NotoSansDevanagari-Regular.ttf', folder / 'Hindi.ttf')
     return entry

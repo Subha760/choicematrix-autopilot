@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 from urllib.parse import urlparse, urljoin
 import requests
+from . import reference_visuals
 
 
 def safe_output_url(url):
@@ -35,7 +36,7 @@ def fetch_output(url, headers=None):
     raise ValueError('Too many Kaggle output redirects')
 
 
-def check_manifest(value):
+def check_manifest(value, visual_direction=None):
     if (not isinstance(value, dict) or value.get('version') != 1 or value.get('file') != 'reel.mp4'
             or value.get('video_codec') != 'h264' or value.get('audio_codec') != 'aac'
             or value.get('width') != 1080 or value.get('height') != 1920
@@ -43,6 +44,10 @@ def check_manifest(value):
             or type(value.get('bytes')) is not int or not 1000 <= value['bytes'] <= 48 * 1024 * 1024
             or not re.fullmatch(r'[a-f0-9]{64}', value.get('sha256', ''))):
         raise ValueError('Kaggle output failed the Reel media contract')
+    if visual_direction == reference_visuals.DIRECTION and (
+            value.get('keyframe_conditioned') is not True or value.get('looped') is not False
+            or type(value.get('generated_shots')) is not int or not 24 <= value['generated_shots'] <= 48):
+        raise ValueError('Rendered media did not use the designed character keyframes and native moving shots')
     return value
 
 
@@ -82,10 +87,18 @@ class Client:
         private = Path(folder) / 'upload'
         private.mkdir(exist_ok=True)
         allowed = {'render.json', 'words.json', 'narration.wav', 'Hindi.ttf', 'dataset-metadata.json'}
+        render = json.loads((Path(folder)/'render.json').read_text(encoding='utf-8')) if (Path(folder)/'render.json').exists() else {}
+        seeds = set()
+        if render.get('visual_direction') == reference_visuals.DIRECTION:
+            reference_visuals.validate(render, folder)
+            seeds = set(render['seed_images'])
+            allowed.update(seeds)
         if any(p.name not in allowed or not p.is_file() for p in private.iterdir()):
             raise ValueError('Unexpected file in private upload staging directory; refusing upload')
         for name in ('render.json', 'words.json', 'narration.wav', 'Hindi.ttf'):
             shutil.copyfile(Path(folder) / name, private / name)
+        for name in sorted(seeds):
+            shutil.copyfile(Path(folder)/name, private/name)
         (private / 'dataset-metadata.json').write_text(json.dumps({
             'id': ref, 'title': 'CM Reel Input ' + job['id'],
             'licenses': [{'name': 'other'}], 'isPrivate': True}), encoding='utf-8')
@@ -147,7 +160,7 @@ class Client:
                 raw += chunk
                 if len(raw) > 16384:
                     raise ValueError('Output manifest exceeds 16KB')
-        manifest = check_manifest(json.loads(raw))
+        manifest = check_manifest(json.loads(raw), job.get('config', {}).get('visual_direction'))
         # Prove an unauthenticated fetch works before passing the URL to Meta.
         with fetch_output(outputs['reel.mp4'], headers={'Range': 'bytes=0-0'}) as response:
             if response.status_code not in (200, 206):

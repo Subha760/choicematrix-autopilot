@@ -282,6 +282,7 @@ class ReelTests(unittest.TestCase):
         folder.mkdir()
         for name in ('render.json','words.json','narration.wav','Hindi.ttf','.env','plan.json'):
             (folder/name).write_bytes(b'fixture')
+        (folder/'render.json').write_text('{}')
         client = kaggle.Client.__new__(kaggle.Client)
         client.owner, client.api = 'owner', Mock()
         client.api.dataset_create_new.return_value = SimpleNamespace(error=None)

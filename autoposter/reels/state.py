@@ -37,6 +37,8 @@ def validate(config):
             raise ValueError(f'Invalid {name}')
     if config.get('content_profile', 'documentary') not in ('documentary', 'mythology_cutout'):
         raise ValueError('Unknown Reel content profile')
+    if config.get('visual_direction', 'legacy') not in ('legacy', 'reference_v2'):
+        raise ValueError('Unknown visual direction')
     if config.get('overlay_mode', 'subtitles') not in ('subtitles', 'emphasis', 'none'):
         raise ValueError('Unknown on-screen text mode')
     if config.get('overlay_mode') == 'emphasis' and config.get('content_profile') != 'mythology_cutout':
@@ -116,6 +118,8 @@ class Store:
                  'Rendering: ComfyUI / Wan 2.2 on Kaggle; no VM video rendering',
                  'Automatic publishing: ' + ('on' if config['auto_publish'] else 'off'),
                  'Kaggle account: ' + (config['kaggle_owner'] or 'connection required')]
+        if config.get('visual_direction') == 'reference_v2':
+            lines.append('Video style: designed 2D characters and moving shots; awaiting visual review')
         for job in self.jobs()[-3:]:
             lines.append(f"{job['id']}: {job['status']}" + (' · ' + job['error'] if job.get('error') else ''))
         return '\n'.join(lines)
