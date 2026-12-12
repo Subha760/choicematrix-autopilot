@@ -26,6 +26,18 @@ def fixture():
 
 
 class StorytellingTests(unittest.TestCase):
+    def test_whisper_boundary_jitter_preserves_words_but_large_reversals_fail(self):
+        words=[dict(word='कथा',start=float(i),end=float(i)+.8) for i in range(35)]
+        words[12].update(start=10.8,end=12.8)
+        normalized=ai.validate_words(words)
+        self.assertEqual(normalized[12]['start'],11.)
+        self.assertEqual(normalized[12]['end'],12.8)
+        self.assertEqual([w['word'] for w in normalized],[w['word'] for w in words])
+        self.assertEqual(words[12]['start'],10.8)
+        words[12]['start']=10.7
+        with self.assertRaisesRegex(ValueError,'timestamps'):
+            ai.validate_words(words)
+
     def setUp(self):
         self.catalog = storytelling.sources(ROOT)
 

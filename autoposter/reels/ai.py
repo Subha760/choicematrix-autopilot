@@ -181,14 +181,19 @@ def prepare(config, getenv, root, folder):
                 or metadata.get('emotions') != [b['emotion'] for b in plan['beats']]):
             raise ValueError('Cached voice does not match the approved Charon script')
     if not word_file.exists():
-        with voice_file.open('rb') as audio:
-            response = post('https://api.groq.com/openai/v1/audio/transcriptions',
-                headers={'Authorization': 'Bearer ' + getenv('GROQ_API_KEY', True)},
-                files={'file': ('narration.wav', audio, 'audio/wav')},
-                data={'model': 'whisper-large-v3', 'language': 'hi', 'response_format': 'verbose_json',
-                      'timestamp_granularities[]': 'word', 'temperature': '0'}, timeout=(10, 120))
-        words = checked(response).get('words')
-        validate_words(words)
+        raw_file = folder / 'whisper-raw.json'
+        if raw_file.exists():
+            transcription = json.loads(raw_file.read_text(encoding='utf-8'))
+        else:
+            with voice_file.open('rb') as audio:
+                response = post('https://api.groq.com/openai/v1/audio/transcriptions',
+                    headers={'Authorization': 'Bearer ' + getenv('GROQ_API_KEY', True)},
+                    files={'file': ('narration.wav', audio, 'audio/wav')},
+                    data={'model': 'whisper-large-v3', 'language': 'hi', 'response_format': 'verbose_json',
+                          'timestamp_granularities[]': 'word', 'temperature': '0'}, timeout=(10, 120))
+            transcription = checked(response)
+            raw_file.write_text(json.dumps(transcription, ensure_ascii=False), encoding='utf-8')
+        words = validate_words(transcription.get('words'))
         word_file.write_text(json.dumps(words, ensure_ascii=False), encoding='utf-8')
     words = validate_words(json.loads(word_file.read_text(encoding='utf-8')))
     with wave.open(str(voice_file), 'rb') as wav:
@@ -220,13 +225,17 @@ def prepare(config, getenv, root, folder):
 def validate_words(words):
     if not isinstance(words, list) or not 30 <= len(words) <= 1500:
         raise ValueError('Groq did not return usable Hindi word timings')
-    previous = 0.0
+    previous, normalized = 0.0, []
     for word in words:
         if not isinstance(word.get('word'), str) or not word['word'].strip() or len(word['word']) > 100:
             raise ValueError('Invalid subtitle text')
         start, end = word.get('start'), word.get('end')
         if (type(start) not in (float, int) or type(end) not in (float, int)
-                or not 0 <= start <= end <= 160 or start < previous):
+                or not 0 <= start <= end <= 160 or start < previous - .25 or end < previous):
             raise ValueError('Invalid subtitle timestamps')
+        # Whisper may move a word slightly backwards at a segment boundary.
+        # Preserve word order and its end; reject substantive timing reversals.
+        start = max(previous, start)
+        normalized.append({**word, 'start': start})
         previous = start
-    return words
+    return normalized

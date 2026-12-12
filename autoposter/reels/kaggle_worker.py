@@ -1,6 +1,7 @@
 """Standalone Kaggle GPU worker. No API keys, VM callbacks, paid nodes or publishing code.
 
-Outputs only reel.mp4 and manifest.json. Model weights, frames and intermediates are temporary.
+Outputs reel.mp4, manifest.json and small progress/error diagnostics.
+Model weights, frames and intermediates are temporary.
 """
 import hashlib
 import json
@@ -84,7 +85,18 @@ def allowed_music(url):
 
 def run(args, timeout=300, cwd=None):
     # No shell interpolation of generated text, file names or filters.
-    subprocess.run(args, check=True, timeout=timeout, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        subprocess.run(args, check=True, timeout=timeout, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or b'').decode('utf-8', errors='replace')[-4000:]
+        raise RuntimeError(f'{Path(args[0]).name} failed: {detail}') from None
+
+
+def progress(stage, completed=0):
+    record = dict(stage=stage, completed_scenes=completed, total_scenes=12,
+                  updated_at=time.time())
+    Path('/kaggle/working/progress.json').write_text(json.dumps(record))
+    print(json.dumps(record), flush=True)
 
 
 def timestamp(seconds):
@@ -288,6 +300,7 @@ def main():
     comfy = temp / 'ComfyUI'
     process = None
     try:
+        progress('installing')
         run(['git', 'clone', '--depth', '1', '--branch', 'v0.47.0', 'https://github.com/Comfy-Org/ComfyUI.git', str(comfy)])
         revision = subprocess.check_output(['git', '-C', str(comfy), 'rev-parse', 'HEAD'], text=True).strip()
         if revision != COMFY_COMMIT:
@@ -298,6 +311,7 @@ def main():
         run([sys.executable, '-m', 'pip', 'install', '--no-cache-dir', '-r', str(comfy / 'requirements.txt'),
              '-c', str(constraints)], timeout=900)
         spec = SPECS[0]
+        progress('downloading_models')
         download_models(comfy, spec)
         with (temp / 'comfy.log').open('w') as log:
             process = subprocess.Popen([sys.executable, str(comfy / 'main.py'), '--listen', '127.0.0.1',
@@ -317,6 +331,7 @@ def main():
                     time.sleep(3)
             clips, used = [], []
             for index, prompt in enumerate(plan['scenes']):
+                progress('rendering', index)
                 print(f'Rendering scene {index+1}/12 using {spec["name"]}', flush=True)
                 try:
                     clip = generate_scene(comfy, spec, prompt, index, temp, process, durations[index])
@@ -330,11 +345,20 @@ def main():
                     clip = generate_scene(comfy, spec, prompt, index, temp, process, durations[index])
                 clips.append(clip)
                 used.append(spec['name'])
+                progress('rendering', index+1)
             process.terminate()
             process.wait(timeout=30)
             process = None
+            progress('assembling', 12)
             assemble(temp, source, plan, clips, used, Path('/kaggle/working/reel.mp4'))
+        progress('complete', 12)
         print('Reel complete. Kaggle batch exits now; GPU allocation ends with the job.', flush=True)
+    except Exception as exc:
+        Path('/kaggle/working/render-error.txt').write_text(str(exc)[-8000:])
+        log = temp / 'comfy.log'
+        if log.exists():
+            Path('/kaggle/working/comfy-error.log').write_text(log.read_text(errors='replace')[-24000:])
+        raise
     finally:
         if process is not None:
             process.terminate()
