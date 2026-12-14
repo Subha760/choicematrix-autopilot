@@ -71,7 +71,7 @@ def preflight(config, online=False, client_factory=Client):
             results['tts_model_available'] = config['tts_model'] in models
         except Exception:
             results['text_model_available'] = results['tts_model_available'] = False
-        if config.get('visual_direction')=='cutout_v1':
+        if config.get('visual_direction') in ('cutout_v1','ai_video_v1'):
             for platform in config['platforms']:
                 try:
                     user_id=getenv({'ig':'IG_USER_ID','fb':'FB_PAGE_ID','threads':'THREADS_USER_ID'}[platform],True)

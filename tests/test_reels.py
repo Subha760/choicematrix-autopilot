@@ -76,6 +76,28 @@ class ReelTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.store.configure(**changes)
 
+    def test_online_preflight_checks_platform_access_for_native_and_cutout_video(self):
+        for direction in ('ai_video_v1', 'cutout_v1'):
+            with self.subTest(direction=direction):
+                config = self.configured(visual_direction=direction, content_profile='mythology_cutout',
+                                         tts_model='gemini-3.8-flash-lite-tts', voice='Charon')
+                models = Mock(ok=True)
+                models.json.return_value = {'models': [
+                    {'name': 'models/'+config['gemini_model']},
+                    {'name': 'models/'+config['tts_model']}]}
+                instagram = Mock(ok=True)
+                instagram.json.return_value = {'id': 'ig-fixture'}
+                facebook = Mock(ok=False)
+                with patch.dict('os.environ', {'GEMINI_API_KEY': 'fixture-key',
+                        'GROQ_API_KEY': 'fixture-key', 'META_PAGE_TOKEN': 'fixture-token',
+                        'IG_USER_ID': 'ig-fixture', 'FB_PAGE_ID': 'fb-fixture'}), \
+                     patch.object(controller.requests, 'get', side_effect=[models, instagram, facebook]) as get:
+                    checks = controller.preflight(config, online=True, client_factory=FakeKaggle)
+                self.assertTrue(checks['ig_account_access'])
+                self.assertFalse(checks['fb_account_access'])
+                self.assertFalse(all(checks.values()))
+                self.assertEqual(get.call_count, 3)
+
     def test_schedule_one_job_per_week_and_no_catchup_on_wrong_day(self):
         config = self.configured(enabled=True)
         now = datetime(2026, 12, 13, 18, 1, tzinfo=controller.IST)
