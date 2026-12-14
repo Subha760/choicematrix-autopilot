@@ -6,6 +6,7 @@ from .controller import get_store
 HELP = ('Reel controls\n/reels — status\n/reel brief <topic and style> — save your brief\n'
         '/reel stories — approved mythology topics\n/reel story <id> — select a mythology story\n'
         '/reel create — queue one Reel\n/reel publish <job-id> — publish a ready Reel\n'
+        '/reel engine — select the reusable illustrated animation pipeline\n'
         '/reel schedule on — enable one weekly Reel and automatic publishing\n'
         '/reel schedule off — pause weekly generation and automatic publishing\n'
         'The default schedule is Sunday at 18:00 IST. Music credits appear only in the caption.')
@@ -15,6 +16,11 @@ def handle(text, store=None):
     store = store or get_store()
     if text in ('reels', 'reel', 'reel status'):
         return store.status_text() + '\n\n' + HELP
+    if text == 'reel engine':
+        store.configure(content_profile='mythology_cutout',visual_direction='cutout_v1',
+                        voice='Charon',overlay_mode='emphasis')
+        return ('Reusable mythology animation engine selected. New jobs generate their own character rigs and scenes '
+                'with the same versioned style. Visual QC is required before publishing.\n'+store.status_text())
     if text == 'reel stories' or text.startswith('reel story '):
         from .storytelling import sources
         catalog = sources(store.root)

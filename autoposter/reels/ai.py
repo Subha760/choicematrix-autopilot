@@ -19,11 +19,41 @@ TTS_MODELS = {'gemini-2.5-flash-preview-tts', 'gemini-3.1-flash-tts-preview',
               'gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'}
 
 
+class TemporaryAIError(RuntimeError):
+    """An explicit temporary HTTP rejection, not an ambiguous network interruption."""
+
+
 def checked(response):
     if not response.ok:
         # Never echo request headers, provider bodies or signed/token-bearing URLs.
+        if response.status_code in (429,500,502,503,504):
+            raise TemporaryAIError(f'AI temporarily unavailable (HTTP {response.status_code}); no paid fallback')
         raise RuntimeError(f'AI request rejected (HTTP {response.status_code}); no paid fallback')
     return response.json()
+
+
+def engine_json(config, getenv, prompt, images=(), schema=None):
+    """Text/vision only. No image-generation API, paid fallback or model-chosen tools."""
+    if not config['free_api_projects_confirmed'] or config['gemini_model'] not in TEXT_MODELS:
+        raise ValueError('Reviewed free text/vision model required')
+    content = [{'type': 'text', 'text': prompt}]
+    for raw in images:
+        if not isinstance(raw, bytes) or not raw.startswith(b'\xff\xd8') or len(raw)>2*1024*1024:
+            raise ValueError('Visual review requires bounded JPEG contact sheets')
+        content.append({'type':'image','mime_type':'image/jpeg','data':base64.b64encode(raw).decode()})
+    response_format={'type':'text','mime_type':'application/json'}
+    if schema is not None:
+        response_format['schema']=schema
+    body = checked(post(GEMINI.removesuffix('models/')+'interactions',
+        headers={'x-goog-api-key':getenv('GEMINI_API_KEY',True)},
+        json={'model':config['gemini_model'],'store':False,
+              'input':[{'type':'user_input','content':content}],
+              'response_format':response_format,
+              'generation_config':{'temperature':.2,'max_output_tokens':6000}},timeout=(10,120)))
+    if body.get('status')!='completed':
+        raise ValueError('Gemini engine review/direction was incomplete')
+    return json.loads(''.join(c.get('text','') for s in body.get('steps',[]) if s.get('type')=='model_output'
+                             for c in s.get('content',[]) if c.get('type')=='text'))
 
 
 def speech_content(prompt, beats=None):
@@ -42,6 +72,8 @@ def generate(config, getenv, prompt, audio=False, speech_segments=None):
     model = config['tts_model' if audio else 'gemini_model']
     if model not in (TTS_MODELS if audio else TEXT_MODELS):
         raise ValueError('Model requires a fresh free-tier review; no automatic paid fallback')
+    if not audio and config.get('visual_direction') == 'cutout_v1':
+        return engine_json(config,getenv,prompt)
     generation = ({'responseModalities': ['AUDIO'], 'speechConfig': {
         'voiceConfig': {'prebuiltVoiceConfig': {'voiceName': config['voice']}}}} if audio else
         {'responseMimeType': 'application/json', 'temperature': 0.6,
@@ -220,6 +252,19 @@ def prepare(config, getenv, root, folder):
                   timeline=alignment['scenes'] if alignment else None,
                   content_profile=config.get('content_profile', 'documentary'), voice=config['voice'])
     render = reference_visuals.apply(render, config, folder, script_hash)
+    if config.get('visual_direction') == 'cutout_v1':
+        if not mythology or not alignment:
+            raise ValueError('The cutout engine requires a source-reviewed mythology script and speech timing')
+        from .engine import director
+        from .engine.style import STYLE_SHA256
+        stage = director.prepare(plan,alignment['scenes'],story,folder,
+                                 lambda prompt,**kwargs:engine_json(config,getenv,prompt,**kwargs))
+        staged = dict(stage=stage,stage_sha256=director.fingerprint(stage),script_sha256=script_hash,
+                      style_sha256=STYLE_SHA256,plan=plan)
+        (folder/'engine-stage.json').write_text(json.dumps(staged,ensure_ascii=False),encoding='utf-8')
+        render.update(visual_direction='cutout_v1',script_sha256=script_hash,stage_sha256=staged['stage_sha256'],
+                      style_sha256=STYLE_SHA256)
+        shutil.copyfile(Path(root)/'fonts/Poppins-Bold.ttf',folder/'Title.ttf')
     (folder / 'render.json').write_text(json.dumps(render, ensure_ascii=False), encoding='utf-8')
     shutil.copyfile(Path(root) / 'fonts/NotoSansDevanagari-Regular.ttf', folder / 'Hindi.ttf')
     return entry

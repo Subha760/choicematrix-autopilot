@@ -48,6 +48,13 @@ def check_manifest(value, visual_direction=None):
             value.get('keyframe_conditioned') is not True or value.get('looped') is not False
             or type(value.get('generated_shots')) is not int or not 24 <= value['generated_shots'] <= 48):
         raise ValueError('Rendered media did not use the designed character keyframes and native moving shots')
+    if visual_direction == 'cutout_v1' and (
+            value.get('engine')!='cutout-v1' or value.get('jointed_animation') is not True
+            or value.get('automatic_assets') is not True or value.get('looped') is not False
+            or value.get('generated_shots')!=36 or value.get('visual_review_required') is not True
+            or any(not re.fullmatch(r'[a-f0-9]{64}',value.get(k,'')) for k in
+                   ('stage_sha256','script_sha256','voice_sha256','asset_manifest_sha256'))):
+        raise ValueError('Rendered media did not use the automatic illustrated animation engine')
     return value
 
 
@@ -89,6 +96,15 @@ class Client:
         allowed = {'render.json', 'words.json', 'narration.wav', 'Hindi.ttf', 'dataset-metadata.json'}
         render = json.loads((Path(folder)/'render.json').read_text(encoding='utf-8')) if (Path(folder)/'render.json').exists() else {}
         seeds = set()
+        if render.get('visual_direction') == 'cutout_v1':
+            from .engine import director
+            staged = json.loads((Path(folder)/'engine-stage.json').read_text(encoding='utf-8'))
+            director.validate(staged['stage'],staged['plan'],render['timeline'])
+            if (staged['script_sha256']!=render['script_sha256']
+                    or director.fingerprint(staged['stage'])!=render['stage_sha256']):
+                raise ValueError('Animation direction does not match the reviewed inputs')
+            seeds = {'engine-stage.json','Title.ttf'}
+            allowed.update(seeds)
         if render.get('visual_direction') == reference_visuals.DIRECTION:
             reference_visuals.validate(render, folder)
             seeds = set(render['seed_images'])
@@ -113,9 +129,15 @@ class Client:
 
     def submit(self, job, folder, root):
         ref = self.owned(job, 'kernel')
+        if job['config'].get('visual_direction') == 'cutout_v1':
+            self.require_free_gpu(job['config']['gpu_budget_seconds'])
         source = Path(folder) / 'kernel'
         source.mkdir(exist_ok=True)
-        shutil.copyfile(Path(root) / 'autoposter/reels/kaggle_worker.py', source / 'worker.py')
+        if job['config'].get('visual_direction') == 'cutout_v1':
+            from .engine.bundle import source_code
+            (source/'worker.py').write_text(source_code(root),encoding='utf-8')
+        else:
+            shutil.copyfile(Path(root) / 'autoposter/reels/kaggle_worker.py', source / 'worker.py')
         metadata = {'id': ref, 'title': 'CM Reel ' + job['id'], 'code_file': 'worker.py',
                     'language': 'python', 'kernel_type': 'script', 'is_private': True,
                     'enable_gpu': True, 'enable_internet': True, 'dataset_sources': [job['dataset']],
@@ -127,6 +149,17 @@ class Client:
         if getattr(result, 'error', None):
             raise RuntimeError('Kaggle rejected the render job')
         return getattr(result, 'version_number', None)
+
+    def require_free_gpu(self, seconds):
+        # Use timedelta.total_seconds(): SDK JSON formatting can discard whole days.
+        with self.api.build_kaggle_client() as api:
+            quota = api.kernels.kernels_api_client.get_accelerator_quota_statistics().gpu_quota
+        if quota.is_pay_to_scale_enabled is not False:
+            raise ValueError('Free-only GPU jobs require paid scaling to be disabled')
+        available = (quota.total_time_allowed-quota.time_used-quota.time_reserved).total_seconds()
+        if available < seconds:
+            raise ValueError('Not enough unreserved free GPU quota; no paid fallback')
+        return available
 
     def status(self, job):
         result = self.api.kernels_status(self.owned(job, 'kernel'))
@@ -142,7 +175,7 @@ class Client:
             response = api.kernels.kernels_api_client.list_kernel_session_output(request)
         outputs = {}
         for item in response.files or []:
-            if item.file_name in ('reel.mp4', 'manifest.json'):
+            if item.file_name in ('reel.mp4', 'manifest.json', 'asset-review.jpg', 'frame-review.jpg'):
                 if not safe_output_url(item.url):
                     raise ValueError('Kaggle output URL is outside the approved storage hosts')
                 outputs[item.file_name] = item.url
@@ -150,7 +183,7 @@ class Client:
 
     def result(self, job):
         outputs = self.outputs(job)
-        if set(outputs) != {'reel.mp4', 'manifest.json'}:
+        if not {'reel.mp4', 'manifest.json'} <= set(outputs):
             raise ValueError('Kaggle did not produce the complete Reel')
         # JSON only. The video remains on Kaggle storage.
         with fetch_output(outputs['manifest.json']) as response:
@@ -171,6 +204,24 @@ class Client:
                 raise ValueError('Remote video size disagrees with the render manifest')
             video_url = response.url
         return manifest, video_url
+
+    def review_artifacts(self, job):
+        outputs = self.outputs(job)
+        images = []
+        for name in ('asset-review.jpg','frame-review.jpg'):
+            if name not in outputs:
+                raise ValueError('Automatic character/frame contact sheets are missing')
+            raw = b''
+            with fetch_output(outputs[name]) as response:
+                response.raise_for_status()
+                for chunk in response.iter_content(65536):
+                    raw += chunk
+                    if len(raw)>2*1024*1024:
+                        raise ValueError('Animation contact sheet is too large')
+            if not raw.startswith(b'\xff\xd8'):
+                raise ValueError('Invalid animation contact sheet')
+            images.append(raw)
+        return images
 
     def cleanup(self, job, save):
         # No user notebooks, benchmark notebooks or unrelated datasets can be deleted here.

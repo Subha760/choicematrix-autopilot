@@ -37,8 +37,10 @@ def validate(config):
             raise ValueError(f'Invalid {name}')
     if config.get('content_profile', 'documentary') not in ('documentary', 'mythology_cutout'):
         raise ValueError('Unknown Reel content profile')
-    if config.get('visual_direction', 'legacy') not in ('legacy', 'reference_v2'):
+    if config.get('visual_direction', 'legacy') not in ('legacy', 'reference_v2', 'cutout_v1'):
         raise ValueError('Unknown visual direction')
+    if config.get('visual_direction') == 'cutout_v1' and config.get('content_profile') != 'mythology_cutout':
+        raise ValueError('The illustrated animation engine requires the mythology profile')
     if config.get('overlay_mode', 'subtitles') not in ('subtitles', 'emphasis', 'none'):
         raise ValueError('Unknown on-screen text mode')
     if config.get('overlay_mode') == 'emphasis' and config.get('content_profile') != 'mythology_cutout':
@@ -107,6 +109,17 @@ class Store:
                 return None
             if any(j['status'] not in ('complete', 'cancelled', 'failed') for j in jobs):
                 raise ValueError('A Reel is already pending; finish or inspect it first')
+            if slot and config.get('visual_direction') == 'cutout_v1':
+                from .storytelling import sources
+                catalog=sources(self.root)
+                used={j.get('entry',{}).get('story',{}).get('id') or j['config'].get('story_id')
+                      for j in jobs if j['status']=='complete' or any(
+                          j.get(p,{}).get('status')=='published' for p in j['config']['platforms'])}
+                ordered=([config['story_id']] if config.get('story_id') in catalog else [])+list(catalog)
+                selected=next((s for s in ordered if s not in used),None)
+                if not selected:
+                    raise ValueError('Reviewed mythology catalog exhausted; add researched evidence before another weekly Reel')
+                config.update(story_id=selected,brief='An original researched Hindi Hindu mythology story: '+catalog[selected]['title'])
             db.execute('INSERT INTO documents VALUES (?,?,1)', ('reel:' + token, json.dumps(job)))
         return job
 
@@ -115,11 +128,14 @@ class Store:
         mode = 'weekly schedule on' if config['enabled'] else ('weekly schedule off' if config['brief'].strip() else 'waiting for your brief')
         lines = ['Hindi Reels: ' + mode,
                  f"120 seconds · Gemini {config['voice']} Hindi voice · Groq timing · AI-selected music",
-                 'Rendering: ComfyUI / Wan 2.2 on Kaggle; no VM video rendering',
+                 ('Rendering: automatic character assets and jointed 2D animation on Kaggle' if config.get('visual_direction')=='cutout_v1'
+                  else 'Rendering: ComfyUI / Wan 2.2 on Kaggle; no VM video rendering'),
                  'Automatic publishing: ' + ('on' if config['auto_publish'] else 'off'),
                  'Kaggle account: ' + (config['kaggle_owner'] or 'connection required')]
         if config.get('visual_direction') == 'reference_v2':
             lines.append('Video style: designed 2D characters and moving shots; awaiting visual review')
+        if config.get('visual_direction') == 'cutout_v1':
+            lines.append('Video style: generated character rigs, expressions, gestures and 36 cuts; visual QC required')
         for job in self.jobs()[-3:]:
             lines.append(f"{job['id']}: {job['status']}" + (' · ' + job['error'] if job.get('error') else ''))
         return '\n'.join(lines)

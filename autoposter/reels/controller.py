@@ -51,6 +51,8 @@ def preflight(config, online=False, client_factory=Client):
             results['mythology_evidence'] = not config.get('story_id') or config['story_id'] in catalog
         except (ValueError, OSError, KeyError):
             results['mythology_evidence'] = False
+    if config.get('visual_direction') == 'cutout_v1':
+        results['animation_title_font'] = (ROOT/'fonts/Poppins-Bold.ttf').is_file()
     for platform in config['platforms']:
         fields = {'ig': ('META_PAGE_TOKEN', 'IG_USER_ID'), 'fb': ('META_PAGE_TOKEN', 'FB_PAGE_ID'),
                   'threads': ('THREADS_ACCESS_TOKEN', 'THREADS_USER_ID')}[platform]
@@ -113,6 +115,12 @@ class Publisher:
 
 
 def publish(job, store, client):
+    if job['config'].get('visual_direction') == 'cutout_v1':
+        from .engine.review import passed
+        if not passed(job.get('visual_review',{}),job.get('manifest',{})):
+            job.update(status='needs_visual_review',error='Animation quality review has not passed for this media')
+            store.save(job)
+            return
     # Recovering an in-flight mutation is a reconciliation task, not permission to send it again.
     if any(job.get(p, {}).get('status') == 'attempting' for p in job['config']['platforms']):
         job.update(status='needs_reconciliation', error='A publishing response was interrupted; inspect platform IDs before retrying')
@@ -198,6 +206,14 @@ def advance(store, job, client_factory=Client, prepare=ai.prepare):
         status = client.status(job)
         if status == 'complete':
             job['manifest'], _ = client.result(job)
+            if config.get('visual_direction') == 'cutout_v1':
+                from .engine import review
+                job['visual_review'] = review.run(job,folder,client,
+                    lambda prompt,images:ai.engine_json(config,getenv,prompt,images))
+                if not review.passed(job['visual_review'],job['manifest']):
+                    job.update(status='needs_visual_review',error='Generated animation needs visual correction; publishing is blocked')
+                    store.save(job)
+                    return
             job.update(status='ready', ready_at=utcnow(), error=None)
             for p in config['platforms']:
                 job[p] = {'status': 'not_started'}
@@ -246,6 +262,15 @@ def tick(store):
             try:
                 advance(store, job)
             except Exception as exc:
+                if (job['config'].get('visual_direction') == 'cutout_v1' and job['status']=='preparing'
+                        and isinstance(exc,ai.TemporaryAIError)):
+                    attempts=job.get('temporary_ai_failures',0)+1
+                    job['temporary_ai_failures']=attempts
+                    if attempts<=3:
+                        job.update(status='queued',error='Temporary AI outage; retrying from saved stages',
+                                   next_poll=time.time()+60*2**(attempts-1))
+                        store.save(job)
+                        continue
                 # Never log exception strings containing credentials or signed URLs.
                 job['error'] = 'Worker check failed (' + type(exc).__name__ + '); inspect setup and saved checkpoint'
                 job['failures'] = job.get('failures', 0) + 1
