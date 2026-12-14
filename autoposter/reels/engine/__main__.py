@@ -9,12 +9,16 @@ def main():
     parser.add_argument('action',choices=('status','configure','queue'))
     parser.add_argument('--story',help='Evidence-record story ID; no unrelated story will be substituted')
     parser.add_argument('--brief',help='Creative brief within the selected source evidence')
+    parser.add_argument('--style-reference',help='Private PNG visual reference, reused for every future story')
     args=parser.parse_args()
     controller.load_env()
     store=controller.get_store()
     if args.action=='status':
         print(store.status_text());return
     changes=dict(content_profile='mythology_cutout',visual_direction='cutout_v1',voice='Charon',overlay_mode='emphasis')
+    if args.style_reference:
+        from .style import install_reference
+        changes['style_reference_sha256']=install_reference(store.root,args.style_reference)
     if args.story:
         catalog=storytelling.sources(store.root)
         if args.story not in catalog:

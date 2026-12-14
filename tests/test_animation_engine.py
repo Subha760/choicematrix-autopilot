@@ -209,5 +209,139 @@ class AnimationEngineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'nonhuman or multiarmed'):
             director.validate(stage,plan,timing)
 
+    def test_deity_and_vanara_templates_keep_anatomy_and_attributes(self):
+        from autoposter.reels.engine import qualification
+        stage,timing=qualification.fixture()
+        director.validate(stage,{'characters':stage['characters']},timing)
+        board=director.composition(stage,timing)
+        self.assertEqual(set(board['beats'][0]['actors'][0]['held']),director.HANDS)
+        self.assertFalse(board['beats'][0]['actors'][0]['flip'])
+        self.assertEqual(board['beats'][6]['actors'][0]['archetype'],'vanara-2')
+        self.assertIn('qa-hanuman',board['tails'])
+        tasks=assets.tasks(stage,'style-reference')
+        anchors=[t for t in tasks if t['kind']=='anchor']
+        self.assertTrue(all(t['reference']=='style-reference' for t in anchors))
+        self.assertTrue(any(t['part']=='tail' for t in tasks if t['kind']=='part'))
+        self.assertTrue(any(t['part']=='grip' for t in tasks if t['kind']=='part'))
+        self.assertEqual(sum(t['kind']=='prop' for t in tasks),4)
+
+    def test_deity_attributes_cannot_be_missing_or_reversed_by_flipping(self):
+        from autoposter.reels.engine import qualification
+        stage,timing=qualification.fixture()
+        stage['beats'][0]['actors'][0]['position']='right'
+        actor=director.composition(stage,timing)['beats'][0]['actors'][0]
+        self.assertFalse(actor['flip'])
+        stage['characters'][0]['attributes'].pop('back-right')
+        with self.assertRaisesRegex(ValueError,'all four hands'):
+            director.validate(stage,{'characters':stage['characters']},timing)
+
+    def test_reference_replacement_is_validated_before_overwriting(self):
+        from autoposter.reels.engine import style
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'reference.png'
+            im=Image.new('RGB',(300,400))
+            # Enough image content to meet the bounded reference contract.
+            import random
+            rng=random.Random(123);im.putdata([(rng.randrange(256),rng.randrange(256),rng.randrange(256)) for _ in range(120000)])
+            im.save(p)
+            digest=style.install_reference(tmp,p)
+            self.assertEqual(style.reference_bytes(tmp,digest),p.read_bytes())
+            original=style.reference_path(tmp).read_bytes()
+            bad=Path(tmp)/'invalid.png';bad.write_bytes(b'not an image')
+            with self.assertRaises(ValueError):style.install_reference(tmp,bad)
+            self.assertEqual(style.reference_path(tmp).read_bytes(),original)
+
+    def test_script_repairs_are_bounded_cached_and_before_voice(self):
+        from autoposter.reels.engine import script
+        original={'narration':'original unsupported wording'}
+        candidate={'narration':'corrected source-aligned Hindi wording'}
+        rejected={'verdict':'needs_review','unsupported_claims':['unsupported wording']}
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp);generate=Mock(return_value=candidate)
+            result,decision=script.repair(original,rejected,{'text':'approved'},'prompt',folder,generate,
+                lambda value:value,Mock(return_value={'verdict':'pass','unsupported_claims':[]}))
+            self.assertEqual(result,candidate)
+            self.assertEqual(decision['verdict'],'pass')
+            self.assertTrue((folder/'script-selection.json').is_file())
+            self.assertFalse((folder/'narration.wav').exists())
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp);generate=Mock(return_value=candidate);reviewer=Mock(return_value=dict(rejected))
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError,'two bounded repairs'):
+                    script.repair(original,rejected,{},'prompt',folder,generate,lambda value:value,reviewer)
+            self.assertEqual(generate.call_count,2)
+            (folder/'narration.wav').write_bytes(b'approved voice')
+            with self.assertRaisesRegex(ValueError,'existing approved narration'):
+                script.repair(original,rejected,{},'prompt',folder,generate,lambda value:value,reviewer)
+
+    def test_stage_source_failures_are_corrected_before_asset_generation(self):
+        stage,plan,timing=story()
+        plan['beats']=[{}]*12
+        decision=Mock(side_effect=[{'verdict':'needs_review','issues':['Wrong witness']},
+                                   {'verdict':'pass','issues':[]}])
+        with tempfile.TemporaryDirectory() as tmp:
+            generate=Mock(return_value=stage)
+            director.prepare(plan,timing,{},tmp,generate,source_review=decision)
+            self.assertEqual(generate.call_count,2)
+            self.assertIn('Wrong witness',generate.call_args.args[0])
+
+    def test_multiheaded_figure_cannot_enter_the_human_cast(self):
+        stage,plan,timing=story()
+        plan['characters'].append(dict(id='ravana',description='A ten-headed demon king with twenty arms and ten golden crowns.'))
+        permitted=director.schema(plan)['properties']['characters']['items']['properties']['id']['enum']
+        self.assertNotIn('ravana',permitted)
+        bad=copy.deepcopy(stage)
+        bad['characters'][0].update(id='ravana',description=plan['characters'][1]['description'])
+        bad['beats'][0]['actors'][0]['id']='ravana'
+        with self.assertRaisesRegex(ValueError,'Unsupported multiheaded anatomy'):
+            director.validate(bad,plan,timing)
+
+    def test_queued_test_cannot_enable_weekly_automation(self):
+        from autoposter.reels import commands
+        with tempfile.TemporaryDirectory() as tmp:
+            store=Store(tmp,ROOT)
+            store.configure(kaggle_owner='owner',brief='Researched Hindu mythology',free_api_projects_confirmed=True,
+                content_profile='mythology_cutout',visual_direction='cutout_v1',voice='Charon')
+            store.enqueue()
+            with self.assertRaisesRegex(ValueError,'stays paused until validation passes'):
+                commands.handle('reel schedule on',store)
+            self.assertFalse(store.config()['enabled'])
+            self.assertFalse(store.config()['auto_publish'])
+
+    def test_pacing_correction_keeps_script_and_invalidates_old_asr(self):
+        import wave
+        from autoposter.reels.engine import voice
+        def audio(seconds):
+            stream=io.BytesIO()
+            with wave.open(stream,'wb') as wav:
+                wav.setparams((1,2,24000,0,'NONE','not compressed'));wav.writeframes(b'\x00\x00'*int(24000*seconds))
+            return stream.getvalue()
+        plan={'narration':'An unchanged Hindi narration'}
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp);(folder/'narration.wav').write_bytes(audio(97))
+            (folder/'voice_metadata.json').write_text(json.dumps(dict(voice='Charon',script_sha256=hashlib.sha256(plan['narration'].encode()).hexdigest())))
+            (folder/'words.json').write_text('old ASR')
+            synth=Mock(return_value=audio(124))
+            self.assertTrue(voice.ensure_pacing(plan,folder,synth))
+            self.assertEqual(voice.duration((folder/'narration.wav').read_bytes()),124)
+            self.assertTrue((folder/'previous-voice-words.json').is_file())
+            self.assertFalse((folder/'words.json').exists())
+            self.assertFalse(voice.ensure_pacing(plan,folder,synth))
+            self.assertEqual(synth.call_count,1)
+
+    def test_keying_removes_enclosed_screen_holes_without_erasing_pink_props(self):
+        try:import scipy
+        except ImportError:self.skipTest('Kaggle image-QC dependencies are unavailable locally')
+        from PIL import Image,ImageDraw
+        from autoposter.reels.engine import rig
+        image=Image.new('RGB',(768,768),'#ff00ff');draw=ImageDraw.Draw(image)
+        draw.rectangle((200,180,540,620),fill='#e070aa')
+        draw.rectangle((300,280,400,400),fill='#ff00ff')
+        cut,_=rig.keyed(image)
+        self.assertEqual(cut.getpixel((150,150))[3],0)
+        self.assertEqual(cut.getpixel((30,30))[3],255)
+
 
 if __name__=='__main__':unittest.main()

@@ -11,7 +11,7 @@ def source_code(root):
     with zipfile.ZipFile(memory,'w',zipfile.ZIP_DEFLATED) as archive:
         archive.writestr('autoposter/__init__.py','')
         archive.writestr('autoposter/reels/__init__.py','')
-        for name in ('__init__.py','assets.py','models.json','style.py','style.json','renderer.cjs','comfy.py','director.py','rig.py','worker.py'):
+        for name in ('__init__.py','assets.py','models.json','style.py','style.json','renderer.cjs','comfy.py','director.py','rig.py','worker.py','qualification.py'):
             archive.write(root/'autoposter/reels/engine'/name,'autoposter/reels/engine/'+name)
         archive.write(root/'autoposter/reels/kaggle_worker.py','autoposter/reels/kaggle_worker.py')
     encoded = base64.b64encode(memory.getvalue()).decode()

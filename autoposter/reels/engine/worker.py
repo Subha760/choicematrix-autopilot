@@ -53,10 +53,10 @@ def node_runtime(temp):
     return node
 
 
-def generate_assets(stage, directory, runtime, budget_deadline, progress):
+def generate_assets(stage, directory, runtime, budget_deadline, progress, style_reference=None):
     """Successful hash-bound assets survive restarts. Each failed part has two repairs."""
     from PIL import Image
-    task_list = assets.tasks(stage)
+    task_list = assets.tasks(stage,style_reference)
     records = {}
     record_file = directory/'asset-manifest.json'
     if record_file.exists():
@@ -87,7 +87,10 @@ def generate_assets(stage, directory, runtime, budget_deadline, progress):
                 with Image.open(target) as image:
                     if image.size != (task['width'],task['height']):
                         raise ValueError('Generated asset resolution changed')
-                    qc = rig.keyed(image)[1] if task['kind'] in ('anchor','part') else {'size':list(image.size)}
+                    if task['kind']=='part':
+                        qc=rig.validate_part(image,task['part'])[1]
+                    else:
+                        qc = rig.keyed(image)[1] if task['kind'] in ('anchor','prop') else {'size':list(image.size)}
                 error = None
                 records[task['id']] = dict(input_sha256=checksum,sha256=hashlib.sha256(target.read_bytes()).hexdigest(),
                     reference=reference,reference_sha256=ref_hash,attempts=attempt+1,seconds=round(time.monotonic()-started,2),qc=qc)
@@ -99,6 +102,11 @@ def generate_assets(stage, directory, runtime, budget_deadline, progress):
             raise ValueError('Generated part failed structural QC after two repairs: '+task['id']) from None
     for character in stage['characters']:
         rig.assemble(character['id'],directory)
+    for task in task_list:
+        if task['kind']=='prop' or task.get('part') in ('tail','grip'):
+            with Image.open(directory/(task['id']+'.png')) as image:
+                cut,_=rig.keyed(image)
+                cut.save(directory/(task['id']+'-cut.png'))
     rig.review_grid(directory,stage['characters'])
     return records
 
@@ -159,6 +167,9 @@ def main(input_directory=None, output_directory='/kaggle/working'):
             or saved.get('style_sha256')!=STYLE_SHA256):
         raise ValueError('Engine inputs do not match the approved narration')
     stage = director.validate(saved['stage'],saved['plan'],render['timeline'])
+    source_screen=saved.get('stage_source_review',{})
+    if source_screen.get('verdict')!='pass' or source_screen.get('issues'):
+        raise ValueError('Animation stage has not passed its source-alignment screen')
     if saved.get('stage_sha256')!=director.fingerprint(stage):
         raise ValueError('Engine stage changed after approval')
     budget = render['budget_seconds']
@@ -174,15 +185,39 @@ def main(input_directory=None, output_directory='/kaggle/working'):
         print(stage,flush=True)
     try:
         progress('installing_pinned_asset_model')
+        style_reference=None
+        if render.get('style_reference_sha256'):
+            reference=source/'Style.png'
+            if hashlib.sha256(reference.read_bytes()).hexdigest()!=render['style_reference_sha256']:
+                raise ValueError('Shared visual reference changed after preparation')
+            shutil.copyfile(reference,art/'style-reference.png')
+            style_reference='style-reference'
+            from PIL import Image
+            with Image.open(reference) as image:
+                image.convert('RGB').save(output/'style-review.jpg',quality=90)
         directory = comfy.install(temp/'ComfyUI')
         with comfy.Runtime(directory,temp/'comfy.log') as runtime:
-            records = generate_assets(stage,art,runtime,deadline,progress)
+            records = generate_assets(stage,art,runtime,deadline,progress,style_reference)
+            if render.get('qualify_templates'):
+                from . import qualification
+                if not style_reference:
+                    raise ValueError('Template qualification requires the shared visual reference')
+                qa=art/'qualification';qa.mkdir(exist_ok=True)
+                shutil.copyfile(art/'style-reference.png',qa/'style-reference.png')
+                qa_stage,_=qualification.fixture()
+                qa_records=generate_assets(qa_stage,qa,runtime,deadline,progress,style_reference)
+                shutil.copyfile(qa/'asset-review.jpg',output/'rig-asset-review.jpg')
         progress('building_jointed_animation')
         node = node_runtime(temp)
         shutil.copyfile(source/'Title.ttf',art/'Title.ttf')
         board = director.composition(stage,render['timeline'])
         write(art/'composition.json',board)
         frame_grid(node,board,art)
+        if render.get('qualify_templates'):
+            progress('qualifying_deity_and_vanara_templates')
+            qualification_result=qualification.render(qa,output,temp,node,source/'Title.ttf')
+            qualification_result['generated_assets']=len(qa_records)
+            write(output/'rig-validation.json',qualification_result)
         for name in ('asset-review.jpg','frame-review.jpg','asset-manifest.json'):
             shutil.copyfile(art/name,output/name)
         silent = temp/'silent.mp4'
@@ -204,14 +239,23 @@ def main(input_directory=None, output_directory='/kaggle/working'):
             voice='Charon',voice_sha256=hashlib.sha256((source/'narration.wav').read_bytes()).hexdigest(),
             asset_manifest_sha256=director.fingerprint(records),visual_review_required=True)
         manifest['style_sha256']=STYLE_SHA256
+        manifest['style_reference_sha256']=render.get('style_reference_sha256')
         write(output/'manifest.json',manifest)
         progress('complete',generated_assets=len(records),cuts=36)
     except Exception as exc:
         progress('failed',error_type=type(exc).__name__)
         # Provider exception messages can include signed URLs; retain only a type.
-        write(output/'engine-error.json',dict(error_type=type(exc).__name__,needs_review=True))
+        diagnostic=dict(error_type=type(exc).__name__,needs_review=True)
+        if isinstance(exc,ValueError) and 'http' not in str(exc).lower():
+            diagnostic['reason']=str(exc)[:700]
+        write(output/'engine-error.json',diagnostic)
         raise RuntimeError('Cutout engine stopped; inspect the stage and asset checkpoints') from None
     finally:
         signal.alarm(0)
+        log=temp/'comfy.log'
+        if log.exists():
+            import re
+            safe=re.sub(r'https?://\S+','[URL]',log.read_text(errors='replace')[-16000:])
+            (output/'engine-runtime.log').write_text(safe)
         if temp.resolve()==Path('/kaggle/temp/cm-cutout-engine'):
             shutil.rmtree(temp,ignore_errors=True)

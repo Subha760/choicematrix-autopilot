@@ -24,21 +24,43 @@ def safe_id(value):
     return value
 
 
-def tasks(stage):
+def tasks(stage, style_reference=None):
     """A deterministic asset graph created from any validated story's characters."""
     result = []
     for character in stage['characters']:
         cid = safe_id(character['id'])
         identity = character['description']
-        result.append(dict(id=cid+'-anchor', kind='anchor', character_id=cid, reference=None,
+        result.append(dict(id=cid+'-anchor', kind='anchor', character_id=cid, reference=style_reference,
             width=768, height=1344, prompt=STYLE+KEY+'One complete full-body character only, from head to feet, '
-            'three-quarter neutral standing pose, hands clear of the torso, consistent scale and readable silhouette. '+identity))
+            'three-quarter neutral standing pose, hands clear of the torso, consistent scale and readable silhouette. '
+            'Use the reference ONLY for its flat illustration style, proportions, outlines and decorative treatment. '
+            'Create the newly described person; do not copy the reference identity, face, gender, costume, weapons, text, logo or background. '
+            +('Exactly FOUR distinct complete arms. ' if character['archetype']=='deity-4' else 'Exactly TWO complete arms. ')
+            +('Correct vanara monkey face, fur and a long attached curved tail, never a human face. ' if character['archetype']=='vanara-2' else '')+identity))
         for part, direction in PARTS.items():
             reference = cid+'-head' if part in ('concern', 'blink') else cid+'-anchor'
             result.append(dict(id=cid+'-'+part, kind='part', part=part, character_id=cid,
                 reference=reference, width=768, height=768,
-                prompt=STYLE+KEY+'Extract or redraw a single isolated animation rig part from the supplied character reference. '
-                +direction+' Keep identity, lighting and color unchanged. '+identity))
+                prompt=STYLE+KEY+'Character identity: '+identity+' Extract or redraw a single isolated animation rig part from the supplied character reference. '
+                +'Keep identity, lighting and color unchanged. '+direction+' Exactly one requested isolated part, no complete character.'))
+        held=list(character.get('attributes',{}).values())+[v for b in stage.get('beats',[]) for a in b['actors']
+              if a['id']==cid for v in a.get('held',{}).values()]
+        if any(v!='empty' for v in held):
+            result.append(dict(id=cid+'-grip',kind='part',part='grip',character_id=cid,reference=cid+'-fore',
+                width=768,height=768,prompt=STYLE+KEY+'Keep this exact isolated forearm, skin, wrist ornament, orientation and dimensions. '
+                'Change only the fingers into a gently closed natural gripping hand suitable for holding a slim handle. '
+                'Do not draw the object, other limb, face or body. Elbow at top, hand at bottom.'))
+        if character['archetype']=='vanara-2':
+            result.append(dict(id=cid+'-tail',kind='part',part='tail',character_id=cid,reference=cid+'-anchor',
+                width=768,height=768,prompt=STYLE+KEY+'Only the single complete long curved vanara TAIL from the supplied character. '
+                'Preserve its exact fur color and outline. The attachment root is at bottom left, the tail curves upward to the right. '
+                'No body, hands, face, text or other object. Leave a wide empty margin. '+identity))
+    for prop in stage.get('props',[]):
+        pid=safe_id(prop['id'])
+        result.append(dict(id='prop-'+pid,kind='prop',reference=style_reference,width=768,height=768,
+            prompt=STYLE+KEY+'Exactly one complete isolated object, vertical upright orientation with a wide empty margin. '
+            'No hand, person, body part, text or logo. Use the reference only for flat drawn visual style, never copy its person or background. '
+            +prop['description']))
     for background in stage['backgrounds']:
         bid = safe_id(background['id'])
         result.append(dict(id='bg-'+bid, kind='background', reference=None, width=768, height=1344,

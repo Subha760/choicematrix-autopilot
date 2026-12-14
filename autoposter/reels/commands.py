@@ -50,6 +50,11 @@ def handle(text, store=None):
         return 'Publication queued for Reel ' + match[1] + '.'
     if text in ('reel schedule on', 'reel schedule off'):
         enabled = text.endswith(' on')
+        if enabled and store.config().get('visual_direction')=='cutout_v1':
+            from .engine.review import automation_readiness
+            readiness=automation_readiness(store)
+            if not readiness['ready']:
+                raise ValueError('Animation automation stays paused until validation passes: '+', '.join(readiness['missing']))
         store.configure(enabled=enabled, auto_publish=enabled)
         return ('Weekly Reel generation and automatic publishing enabled.' if enabled else
                 'Weekly generation and automatic publishing paused. Current Kaggle jobs may finish rendering.')

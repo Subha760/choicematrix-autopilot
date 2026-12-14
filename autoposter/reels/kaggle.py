@@ -104,6 +104,11 @@ class Client:
                     or director.fingerprint(staged['stage'])!=render['stage_sha256']):
                 raise ValueError('Animation direction does not match the reviewed inputs')
             seeds = {'engine-stage.json','Title.ttf'}
+            if render.get('style_reference_sha256'):
+                import hashlib
+                if hashlib.sha256((Path(folder)/'Style.png').read_bytes()).hexdigest()!=render['style_reference_sha256']:
+                    raise ValueError('Shared style image changed after preparation')
+                seeds.add('Style.png')
             allowed.update(seeds)
         if render.get('visual_direction') == reference_visuals.DIRECTION:
             reference_visuals.validate(render, folder)
@@ -175,7 +180,9 @@ class Client:
             response = api.kernels.kernels_api_client.list_kernel_session_output(request)
         outputs = {}
         for item in response.files or []:
-            if item.file_name in ('reel.mp4', 'manifest.json', 'asset-review.jpg', 'frame-review.jpg'):
+            if item.file_name in ('reel.mp4', 'manifest.json', 'asset-review.jpg', 'frame-review.jpg','style-review.jpg',
+                                 'rig-validation.mp4','rig-validation.json','rig-review.jpg','rig-asset-review.jpg',
+                                 'engine-error.json','engine-progress.json','engine-runtime.log'):
                 if not safe_output_url(item.url):
                     raise ValueError('Kaggle output URL is outside the approved storage hosts')
                 outputs[item.file_name] = item.url
@@ -205,10 +212,13 @@ class Client:
             video_url = response.url
         return manifest, video_url
 
-    def review_artifacts(self, job):
+    def review_artifacts(self, job, templates=False):
         outputs = self.outputs(job)
         images = []
-        for name in ('asset-review.jpg','frame-review.jpg'):
+        names=['rig-asset-review.jpg','rig-review.jpg'] if templates else ['asset-review.jpg','frame-review.jpg']
+        if job['config'].get('style_reference_sha256'):
+            names.append('style-review.jpg')
+        for name in names:
             if name not in outputs:
                 raise ValueError('Automatic character/frame contact sheets are missing')
             raw = b''
@@ -222,6 +232,27 @@ class Client:
                 raise ValueError('Invalid animation contact sheet')
             images.append(raw)
         return images
+
+    def qualification_result(self,job):
+        outputs=self.outputs(job)
+        if not {'rig-validation.json','rig-validation.mp4'}<=set(outputs):
+            raise ValueError('Character template qualification did not complete')
+        with fetch_output(outputs['rig-validation.json']) as response:
+            response.raise_for_status();raw=b''
+            for chunk in response.iter_content(4096):
+                raw+=chunk
+                if len(raw)>16384:raise ValueError('Oversized character qualification manifest')
+        result=json.loads(raw)
+        if (result.get('file')!='rig-validation.mp4' or result.get('duration')!=32 or result.get('public_story') is not False
+                or set(result.get('archetypes',[]))!={'deity-4','vanara-2'}
+                or result.get('style_reference_sha256')!=job['config'].get('style_reference_sha256')
+                or not re.fullmatch(r'[a-f0-9]{64}',result.get('sha256',''))
+                or not re.fullmatch(r'[a-f0-9]{64}',result.get('fixture_sha256',''))):
+            raise ValueError('Invalid character qualification media contract')
+        with fetch_output(outputs['rig-validation.mp4'],headers={'Range':'bytes=0-0'}) as response:
+            if response.status_code not in (200,206):
+                raise ValueError('Character validation clip is unavailable')
+        return result
 
     def cleanup(self, job, save):
         # No user notebooks, benchmark notebooks or unrelated datasets can be deleted here.

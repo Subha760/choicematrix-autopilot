@@ -9,14 +9,17 @@ def keyed(image):
     from scipy import ndimage
     rgb = np.asarray(image.convert('RGB')).astype('int16')
     r, g, b = rgb[:, :, 0], rgb[:, :, 1], rgb[:, :, 2]
-    key = (r>135)&(b>110)&(g<150)&(r-g>65)&(b-g>55)
+    key = (r>160)&(b>160)&(g<115)&(r-g>100)&(b-g>90)
     border = np.zeros(key.shape, dtype=bool)
     border[0,:] = key[0,:]; border[-1,:] = key[-1,:]
     border[:,0] = key[:,0]; border[:,-1] = key[:,-1]
     background = ndimage.binary_propagation(border, mask=key)
     if background.mean() < .15:
         raise ValueError('Generated part does not have a clean keyed background')
-    solid = ~background
+    # Key-colored holes inside a crown, loop or bent arm may not touch the border.
+    # Remove only the near-pure screen color there; softer pink props stay opaque.
+    screen=(r>200)&(b>190)&(g<70)&(r-g>135)&(b-g>125)
+    solid = ~(background|screen)
     labels, count = ndimage.label(solid)
     sizes = np.bincount(labels.ravel()); sizes[0] = 0
     largest = sizes.argmax()
@@ -58,6 +61,16 @@ def assemble(character_id, directory):
     target = directory / f'{character_id}-atlas.png'
     atlas.save(target)
     return report
+
+
+def validate_part(image,part):
+    cut,qc=keyed(image)
+    ratio=cut.height/cut.width
+    limits={'head':(.6,2.6),'concern':(.6,2.6),'blink':(.6,2.6),
+            'torso':(.55,2.8),'lower':(1.05,5.5),'upper':(1.7,10),'fore':(1.6,10),'grip':(1.6,10),'tail':(.4,5.5)}
+    if part not in limits or not limits[part][0]<=ratio<=limits[part][1]:
+        raise ValueError('Generated part shape does not match its rig slot')
+    return cut,dict(qc,aspect=round(ratio,4))
 
 
 def review_grid(directory, characters):

@@ -71,6 +71,16 @@ def preflight(config, online=False, client_factory=Client):
             results['tts_model_available'] = config['tts_model'] in models
         except Exception:
             results['text_model_available'] = results['tts_model_available'] = False
+        if config.get('visual_direction')=='cutout_v1':
+            for platform in config['platforms']:
+                try:
+                    user_id=getenv({'ig':'IG_USER_ID','fb':'FB_PAGE_ID','threads':'THREADS_USER_ID'}[platform],True)
+                    token=getenv('THREADS_ACCESS_TOKEN' if platform=='threads' else 'META_PAGE_TOKEN',True)
+                    base='https://graph.threads.net/v1.0/' if platform=='threads' else 'https://graph.facebook.com/'+(getenv('META_GRAPH_VERSION') or 'v26.0')+'/'
+                    response=requests.get(base+user_id,params={'fields':'id'},headers={'Authorization':'Bearer '+token},timeout=(10,30))
+                    results[platform+'_account_access']=response.ok and str(response.json().get('id'))==user_id
+                except Exception:
+                    results[platform+'_account_access']=False
     return results
 
 
@@ -214,6 +224,13 @@ def advance(store, job, client_factory=Client, prepare=ai.prepare):
                     job.update(status='needs_visual_review',error='Generated animation needs visual correction; publishing is blocked')
                     store.save(job)
                     return
+                if json.loads((folder/'render.json').read_text(encoding='utf-8')).get('qualify_templates'):
+                    job['template_review'],job['template_manifest']=review.templates(job,folder,client,
+                        lambda prompt,images:ai.engine_json(config,getenv,prompt,images))
+                    if not review.passed(job['template_review'],job['template_manifest']):
+                        job.update(status='needs_visual_review',error='Deity/vanara animation templates need correction; publishing is blocked')
+                        store.save(job)
+                        return
             job.update(status='ready', ready_at=utcnow(), error=None)
             for p in config['platforms']:
                 job[p] = {'status': 'not_started'}

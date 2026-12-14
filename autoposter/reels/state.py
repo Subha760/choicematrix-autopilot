@@ -41,6 +41,8 @@ def validate(config):
         raise ValueError('Unknown visual direction')
     if config.get('visual_direction') == 'cutout_v1' and config.get('content_profile') != 'mythology_cutout':
         raise ValueError('The illustrated animation engine requires the mythology profile')
+    if config.get('style_reference_sha256') and not re.fullmatch(r'[a-f0-9]{64}',config['style_reference_sha256']):
+        raise ValueError('Invalid shared visual-reference fingerprint')
     if config.get('overlay_mode', 'subtitles') not in ('subtitles', 'emphasis', 'none'):
         raise ValueError('Unknown on-screen text mode')
     if config.get('overlay_mode') == 'emphasis' and config.get('content_profile') != 'mythology_cutout':

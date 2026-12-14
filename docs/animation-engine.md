@@ -53,6 +53,9 @@ concern and blink heads use the neutral head as their image reference. The assem
 throughout the film. Movement comes from shoulder/elbow joints, facial-expression swaps, breathing, head
 motion, acting presets, foreground parallax, particles and camera compositions. This avoids diffusion-driven
 face/ornament drift across independently generated video clips.
+The private shared PNG style reference is installed once with `configure --style-reference <file.png>`.
+Its fingerprint is frozen into every job and compared during visual review. It conditions each new character
+anchor for drawing style; it does not replace the new character's actual face, costume or religious identity.
 
 Speech timestamps determine twelve narrative beats and three cuts per beat. Coordinates, asset paths and
 render commands come from code. The model chooses supported acting and staging, without executing commands.
@@ -66,6 +69,11 @@ are cached against task, reference-image, style and model fingerprints. The full
 stage and output hashes. The final contact sheets receive an additional Gemini visual review for character
 identity, anatomy, costume, compositing, source/scene accuracy, style and readability. A failed or incomplete
 review stops publication; restarting cannot reuse a decision for changed media.
+Source review can request two bounded script corrections before TTS. A selected take must last 102–138 seconds
+before the small final speed adjustment to 120 seconds. An unusably fast/slow take can receive two Charon pacing
+corrections with unchanged words; previous ASR/timing files are invalidated when the selected take changes.
+Stage direction has a separate cached Groq alignment screen before GPU work. Ambiguous synthesis interruptions
+require inspection rather than automatically repeating a possibly successful call.
 
 The output contract is 120 seconds, 1080×1920, 24 fps, H.264/AAC, 48 kHz audio, below 48 MiB. A worker alarm,
 Kaggle run timeout and rolling conservative GPU reservations bound work. There is no paid fallback. Free Kaggle
@@ -73,11 +81,13 @@ GPU capacity and API limits can pause jobs; this is not an unlimited service or 
 from every AI generation. Media remains private until an authorized publishing step. Cleanup is restricted to
 the app-owned job resources and requires confirmed publication on every selected destination.
 
-The first rig supports two-armed humanoids and an animated serpent prop. Other anatomy, including multiarmed
-deities and animal characters, stops for a new reviewed rig. It must not be silently simplified into incorrect
-religious iconography. Stories must exist in the evidence catalog; the script generator cannot invent sources
-or promise an endless supply of researched stories. Adding anatomy templates and evidence records extends the
-same engine rather than creating a separate one-off video script.
+Rig templates support two-armed humanoids, vanaras with proper face/fur/tail, and four-armed deities with
+explicit hand-to-attribute mappings. Generated props and gripping forearms attach to animated hands. Deity
+handedness is preserved rather than mirrored when a composition changes. Supported effects include tail fire
+and a soft gold glow; acting includes resting, revival, prayer and drawing a bow. Other forms, such as a
+ten-headed figure, stay offscreen or require a new reviewed template; they must never become an inaccurate
+human substitute. Stories must exist in the evidence catalog; the script generator cannot invent sources or
+promise an endless supply of researched stories.
 
 ## Validation status
 
@@ -85,3 +95,18 @@ The offline tests cover unrelated casts, reference dependencies, timeline contin
 cached-stage identity, source allowlisting and fail-closed publishing. Actual Kaggle-generated artwork and a
 completed render must also be reviewed before enabling the weekly schedule. Unit tests alone do not establish
 reference-level visual quality.
+The `/reel schedule on` command checks for a completed same-style Reel, passed deity/vanara template review,
+and an actual-motion review bound to that MP4's hash. A queued job or contact sheets alone cannot enable it.
+
+## Current hosting limitation
+
+Kaggle's December 2026 [queue update](https://www.kaggle.com/discussions/product-feedback/766456) warns that
+image-generation services are not an appropriate use of its no-cost compute. Its GPU queue has also prevented
+the current end-to-end validation from starting. The current Kaggle backend is therefore not qualified for
+unattended weekly production. Do not mark automation ready merely because quota is available.
+
+A candidate replacement is Cloudflare Workers AI for the same Klein model, and a standard GitHub-hosted CPU
+runner for assembly. The public repository already has VM connection secrets. Cloudflare's documented Free
+allowance is 10,000 neurons/day; the account's actual Free/no-overage status must be verified before using it.
+This alternative is investigated, not yet deployed or validated. No Cloudflare inference was charged or run
+during the account/schema checks. The application currently keeps weekly generation and publishing disabled.
