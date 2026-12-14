@@ -17,10 +17,10 @@ def handle(text, store=None):
     if text in ('reels', 'reel', 'reel status'):
         return store.status_text() + '\n\n' + HELP
     if text == 'reel engine':
-        store.configure(content_profile='mythology_cutout',visual_direction='cutout_v1',
+        store.configure(content_profile='mythology_cutout',visual_direction='ai_video_v1',
                         voice='Charon',overlay_mode='emphasis')
-        return ('Reusable mythology animation engine selected. New jobs generate their own character rigs and scenes '
-                'with the same versioned style. Visual QC is required before publishing.\n'+store.status_text())
+        return ('Native AI-video engine selected. Character references guide real moving clips on Kaggle, '
+                'assembled into a two-minute Charon Reel. Visual and motion QC are required before publishing.\n'+store.status_text())
     if text == 'reel stories' or text.startswith('reel story '):
         from .storytelling import sources
         catalog = sources(store.root)
@@ -50,7 +50,7 @@ def handle(text, store=None):
         return 'Publication queued for Reel ' + match[1] + '.'
     if text in ('reel schedule on', 'reel schedule off'):
         enabled = text.endswith(' on')
-        if enabled and store.config().get('visual_direction')=='cutout_v1':
+        if enabled and store.config().get('visual_direction') in ('cutout_v1','ai_video_v1'):
             from .engine.review import automation_readiness
             readiness=automation_readiness(store)
             if not readiness['ready']:

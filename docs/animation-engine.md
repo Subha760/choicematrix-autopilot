@@ -1,4 +1,35 @@
-# Reusable Hindi mythology animation engine
+# Reusable Hindi mythology AI-video pipeline
+
+## Active direction: actual AI-generated moving shots
+
+The owner selected `ai_video_v1`. This is the default for `/reel engine` and the engine CLI. It generates
+real moving clips on Kaggle, guided by automatically generated character references and a shared drawing-style
+reference. The articulated cutout implementation below is an inactive alternative, not the selected renderer.
+
+The active pipeline is: source-reviewed Gemini Hindi script → emotional Charon narration → Groq word alignment
+→ source-reviewed Gemini storyboard with 36 shots → Klein character anchors and coherent shot starting frames
+→ Wan 2.2 I2V A14B high/low-noise video generation → 120-second Reel with narration and approved music →
+visual/motion review → authorized publication and cleanup. Starting images are intermediate inputs to the video
+model. The final scenes are generated temporal frames; there is no puppet, image-loop or paid-provider fallback.
+
+The candidate video preset uses pinned Q4_K_M high/low-noise GGUF experts and LightX2V four-step I2V LoRAs.
+Only the pinned ComfyUI-GGUF custom node is allowlisted; paid partner nodes remain disabled. Character, reference,
+image and video model work all runs on Kaggle. Image models are unloaded before video models are loaded.
+The previous Wan 5B visual proof was rejected for face drift and flicker. The 14B preset must pass a live GPU
+qualification before weekly production; it is not claimed to be visually validated by the offline tests.
+
+Automatic native storyboard preparation uses no manual story artwork. Each narrative beat produces three
+2–6-second shots covering the actual measured voice timeline. The same character/style anchors guide every shot.
+The final review includes beginning/middle/end samples from all 36 generated clips. An actual MP4 motion review
+is still required before automation can be enabled. Models do not guarantee perfect anatomy or identity on every
+attempt; failed checks stop publishing.
+
+Kaggle's [queue update](https://www.kaggle.com/discussions/product-feedback/766456) describes free GPU contention
+and limitations on non-data-science services. This account's quota alone does not guarantee an allocation or a
+reliable weekly production service. No quota circumvention, account rotation, paid scaling or public model server
+is part of this implementation. Keep automation off until a full native render and publishing validation pass.
+
+## Inactive alternative: articulated cutout implementation
 
 This is an application pipeline, not an asset pack for a particular story. The `cutout_v1` direction replaces
 manually supplied keyframes with automatic artwork generation and articulated 2D animation. Each job uses
@@ -24,7 +55,7 @@ flowchart LR
 
 ## Reuse
 
-On the controller, select the engine once, then queue any supported source-reviewed story:
+On the controller, select the active native-video engine once, then queue a source-reviewed story:
 
 ```bash
 python -m autoposter.reels.engine configure
@@ -98,15 +129,5 @@ reference-level visual quality.
 The `/reel schedule on` command checks for a completed same-style Reel, passed deity/vanara template review,
 and an actual-motion review bound to that MP4's hash. A queued job or contact sheets alone cannot enable it.
 
-## Current hosting limitation
-
-Kaggle's December 2026 [queue update](https://www.kaggle.com/discussions/product-feedback/766456) warns that
-image-generation services are not an appropriate use of its no-cost compute. Its GPU queue has also prevented
-the current end-to-end validation from starting. The current Kaggle backend is therefore not qualified for
-unattended weekly production. Do not mark automation ready merely because quota is available.
-
-A candidate replacement is Cloudflare Workers AI for the same Klein model, and a standard GitHub-hosted CPU
-runner for assembly. The public repository already has VM connection secrets. Cloudflare's documented Free
-allowance is 10,000 neurons/day; the account's actual Free/no-overage status must be verified before using it.
-This alternative is investigated, not yet deployed or validated. No Cloudflare inference was charged or run
-during the account/schema checks. The application currently keeps weekly generation and publishing disabled.
+Cloudflare was investigated as an alternative for asset generation, but the owner selected native AI video on
+Kaggle. No Cloudflare image inference or production deployment was performed, and that alternative is not active.

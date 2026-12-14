@@ -1,0 +1,56 @@
+[
+  {
+    "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+    "revision": "6c6717459277b9cd1f72579d78a0fd62a79e57dc",
+    "path": "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf",
+    "name": "Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf",
+    "directory": "unet",
+    "bytes": 9651728896,
+    "sha256": "836250abfaa3411694e2c9cf3a0cc18265329d5156d81aa116d5366b0f8f02e7"
+  },
+  {
+    "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+    "revision": "6c6717459277b9cd1f72579d78a0fd62a79e57dc",
+    "path": "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf",
+    "name": "Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf",
+    "directory": "unet",
+    "bytes": 9651728896,
+    "sha256": "e2f98d834af009d035c6b0918268f2eba0aa8a63025ce942277e2384d40b0866"
+  },
+  {
+    "repo": "lightx2v/Wan2.2-Distill-Loras",
+    "revision": "57adea585d1d21085e2dfc91ce3c7b646cdd9345",
+    "path": "wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022.safetensors",
+    "name": "wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022.safetensors",
+    "directory": "loras",
+    "bytes": 634645944,
+    "sha256": "887c3bdeb74e83859c920438e16ca31f39ab18ce189abc5f0e36f8348c5bbb19"
+  },
+  {
+    "repo": "lightx2v/Wan2.2-Distill-Loras",
+    "revision": "57adea585d1d21085e2dfc91ce3c7b646cdd9345",
+    "path": "wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors",
+    "name": "wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors",
+    "directory": "loras",
+    "bytes": 739472104,
+    "sha256": "8833bd4fd7c8eabebf0bc8ee5cfaf47f4f310ce116928a02c1adf8941dd4b0f1"
+  },
+  {
+    "repo": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+    "revision": "5df3a4a3ed0628002308022198249dbbbd045d09",
+    "path": "split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "directory": "text_encoders",
+    "bytes": 6735906897,
+    "sha256": "c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68"
+  },
+  {
+    "repo": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+    "revision": "5df3a4a3ed0628002308022198249dbbbd045d09",
+    "path": "split_files/vae/wan_2.1_vae.safetensors",
+    "name": "wan_2.1_vae.safetensors",
+    "directory": "vae",
+    "bytes": 253815318,
+    "sha256": "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b"
+  }
+]

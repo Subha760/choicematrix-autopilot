@@ -125,7 +125,7 @@ class Publisher:
 
 
 def publish(job, store, client):
-    if job['config'].get('visual_direction') == 'cutout_v1':
+    if job['config'].get('visual_direction') in ('cutout_v1','ai_video_v1'):
         from .engine.review import passed
         if not passed(job.get('visual_review',{}),job.get('manifest',{})):
             job.update(status='needs_visual_review',error='Animation quality review has not passed for this media')
@@ -214,9 +214,10 @@ def advance(store, job, client_factory=Client, prepare=ai.prepare):
             store.save(job)
     elif job['status'] in ('submitting', 'rendering'):
         status = client.status(job)
+        job['kaggle_status']=status
         if status == 'complete':
             job['manifest'], _ = client.result(job)
-            if config.get('visual_direction') == 'cutout_v1':
+            if config.get('visual_direction') in ('cutout_v1','ai_video_v1'):
                 from .engine import review
                 job['visual_review'] = review.run(job,folder,client,
                     lambda prompt,images:ai.engine_json(config,getenv,prompt,images))
@@ -240,6 +241,8 @@ def advance(store, job, client_factory=Client, prepare=ai.prepare):
             store.save(job)
         elif status in ('running', 'queued'):
             job['status'] = 'rendering'
+            if status=='queued':job['error']='Waiting for a free Kaggle GPU; video generation has not started'
+            elif (job.get('error') or '').startswith('Waiting for a free Kaggle GPU'):job['error']=None
             store.save(job)
         if job['status'] == 'rendering' and datetime.now(timezone.utc) - datetime.fromisoformat(job['gpu_reserved_at']) > timedelta(hours=24):
             job.update(status='needs_attention', error='Kaggle did not finish within 24 hours; inspect the existing job')
@@ -279,7 +282,7 @@ def tick(store):
             try:
                 advance(store, job)
             except Exception as exc:
-                if (job['config'].get('visual_direction') == 'cutout_v1' and job['status']=='preparing'
+                if (job['config'].get('visual_direction') in ('cutout_v1','ai_video_v1') and job['status']=='preparing'
                         and isinstance(exc,ai.TemporaryAIError)):
                     attempts=job.get('temporary_ai_failures',0)+1
                     job['temporary_ai_failures']=attempts

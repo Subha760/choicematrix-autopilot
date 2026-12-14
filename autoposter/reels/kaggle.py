@@ -55,6 +55,12 @@ def check_manifest(value, visual_direction=None):
             or any(not re.fullmatch(r'[a-f0-9]{64}',value.get(k,'')) for k in
                    ('stage_sha256','script_sha256','voice_sha256','asset_manifest_sha256'))):
         raise ValueError('Rendered media did not use the automatic illustrated animation engine')
+    if visual_direction=='ai_video_v1' and (value.get('engine')!='ai-video-v1' or value.get('native_ai_video') is not True
+            or value.get('jointed_animation') is not False or value.get('automatic_assets') is not True
+            or value.get('looped') is not False or value.get('keyframe_conditioned') is not True
+            or value.get('generated_shots')!=36 or value.get('motion_qc') is not None and (
+                value['motion_qc'].get('passed') is not True or value['motion_qc'].get('shots_checked')!=36)):
+        raise ValueError('Native AI-video media contract failed; no cutout or looping fallback')
     return value
 
 
@@ -96,14 +102,20 @@ class Client:
         allowed = {'render.json', 'words.json', 'narration.wav', 'Hindi.ttf', 'dataset-metadata.json'}
         render = json.loads((Path(folder)/'render.json').read_text(encoding='utf-8')) if (Path(folder)/'render.json').exists() else {}
         seeds = set()
-        if render.get('visual_direction') == 'cutout_v1':
+        if render.get('visual_direction') in ('cutout_v1','ai_video_v1'):
             from .engine import director
             staged = json.loads((Path(folder)/'engine-stage.json').read_text(encoding='utf-8'))
-            director.validate(staged['stage'],staged['plan'],render['timeline'])
+            if render['visual_direction']=='cutout_v1':
+                director.validate(staged['stage'],staged['plan'],render['timeline'])
+                board=staged['stage']
+            else:
+                from .engine import video_director
+                timeline=[dict(start=render['timeline'][i*3]['start'],end=render['timeline'][i*3+2]['end']) for i in range(12)]
+                board=video_director.validate(staged['board'],staged['plan'],timeline)
             if (staged['script_sha256']!=render['script_sha256']
-                    or director.fingerprint(staged['stage'])!=render['stage_sha256']):
+                    or director.fingerprint(board)!=render['stage_sha256']):
                 raise ValueError('Animation direction does not match the reviewed inputs')
-            seeds = {'engine-stage.json','Title.ttf'}
+            seeds = {'engine-stage.json','Title.ttf'} if render['visual_direction']=='cutout_v1' else {'engine-stage.json','timing_qc.json'}
             if render.get('style_reference_sha256'):
                 import hashlib
                 if hashlib.sha256((Path(folder)/'Style.png').read_bytes()).hexdigest()!=render['style_reference_sha256']:
@@ -134,13 +146,13 @@ class Client:
 
     def submit(self, job, folder, root):
         ref = self.owned(job, 'kernel')
-        if job['config'].get('visual_direction') == 'cutout_v1':
+        if job['config'].get('visual_direction') in ('cutout_v1','ai_video_v1'):
             self.require_free_gpu(job['config']['gpu_budget_seconds'])
         source = Path(folder) / 'kernel'
         source.mkdir(exist_ok=True)
-        if job['config'].get('visual_direction') == 'cutout_v1':
+        if job['config'].get('visual_direction') in ('cutout_v1','ai_video_v1'):
             from .engine.bundle import source_code
-            (source/'worker.py').write_text(source_code(root),encoding='utf-8')
+            (source/'worker.py').write_text(source_code(root,native=job['config']['visual_direction']=='ai_video_v1'),encoding='utf-8')
         else:
             shutil.copyfile(Path(root) / 'autoposter/reels/kaggle_worker.py', source / 'worker.py')
         metadata = {'id': ref, 'title': 'CM Reel ' + job['id'], 'code_file': 'worker.py',

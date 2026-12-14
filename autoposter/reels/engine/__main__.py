@@ -15,7 +15,7 @@ def main():
     store=controller.get_store()
     if args.action=='status':
         print(store.status_text());return
-    changes=dict(content_profile='mythology_cutout',visual_direction='cutout_v1',voice='Charon',overlay_mode='emphasis')
+    changes=dict(content_profile='mythology_cutout',visual_direction='ai_video_v1',voice='Charon',overlay_mode='emphasis')
     if args.style_reference:
         from .style import install_reference
         changes['style_reference_sha256']=install_reference(store.root,args.style_reference)

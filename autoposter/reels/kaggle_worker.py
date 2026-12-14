@@ -200,7 +200,7 @@ def assemble(temp, source, plan, clips, spec_names, destination):
     if mode == 'emphasis':
         if not plan.get('timeline'):
             raise ValueError('Emphasis titles require a measured speech timeline')
-        captions.write_text(emphasis_titles(plan['timeline']), encoding='utf-8')
+        captions.write_text(emphasis_titles(plan.get('overlay_timeline') or plan['timeline']), encoding='utf-8')
     elif mode == 'subtitles':
         captions.write_text(subtitles(words, ratio), encoding='utf-8')
     elif mode != 'none':

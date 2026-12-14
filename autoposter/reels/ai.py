@@ -72,7 +72,7 @@ def generate(config, getenv, prompt, audio=False, speech_segments=None, delivery
     model = config['tts_model' if audio else 'gemini_model']
     if model not in (TTS_MODELS if audio else TEXT_MODELS):
         raise ValueError('Model requires a fresh free-tier review; no automatic paid fallback')
-    if not audio and config.get('visual_direction') == 'cutout_v1':
+    if not audio and config.get('visual_direction') in ('cutout_v1','ai_video_v1'):
         return engine_json(config,getenv,prompt)
     generation = ({'responseModalities': ['AUDIO'], 'speechConfig': {
         'voiceConfig': {'prebuiltVoiceConfig': {'voiceName': config['voice']}}}} if audio else
@@ -176,7 +176,7 @@ def prepare(config, getenv, root, folder):
                 else validate_plan(candidate, tracks))
     plan_file, voice_file, word_file = [folder / n for n in ('plan.json', 'narration.wav', 'words.json')]
     selection=folder/'script-selection.json'
-    if config.get('visual_direction')=='cutout_v1' and selection.exists():
+    if config.get('visual_direction') in ('cutout_v1','ai_video_v1') and selection.exists():
         approved=json.loads(selection.read_text(encoding='utf-8'))
         restored=validate_candidate(approved['plan'])
         if (hashlib.sha256(json.dumps(restored,sort_keys=True).encode()).hexdigest()!=approved['review']['plan_sha256']
@@ -205,7 +205,7 @@ def prepare(config, getenv, root, folder):
             source_review.update(script_sha256=script_hash, plan_sha256=review_hash, evidence_sha256=evidence_hash)
             review_file.write_text(json.dumps(source_review, ensure_ascii=False), encoding='utf-8')
         if source_review.get('verdict') != 'pass' or source_review.get('unsupported_claims'):
-            if config.get('visual_direction')!='cutout_v1':
+            if config.get('visual_direction') not in ('cutout_v1','ai_video_v1'):
                 raise ValueError('The script needs source review before voice or video generation')
             from .engine.script import repair
             plan,source_review=repair(plan,source_review,story,prompt,folder,
@@ -226,7 +226,7 @@ def prepare(config, getenv, root, folder):
             model=config['tts_model'], script_sha256=script_hash,
             emotions=[b['emotion'] for b in plan.get('beats', [])])), encoding='utf-8')
     if mythology:
-        if config.get('visual_direction')=='cutout_v1':
+        if config.get('visual_direction') in ('cutout_v1','ai_video_v1'):
             from .engine.voice import ensure_pacing
             ensure_pacing(plan,folder,lambda hint:generate(config,getenv,plan['narration'],audio=True,
                 speech_segments=plan['beats'],delivery_style=hint))
@@ -248,7 +248,7 @@ def prepare(config, getenv, root, folder):
                           'timestamp_granularities[]': 'word', 'temperature': '0'}, timeout=(10, 120))
             transcription = checked(response)
             raw_file.write_text(json.dumps(transcription, ensure_ascii=False), encoding='utf-8')
-        words = validate_words(transcription.get('words'),overlap_tolerance=.6 if config.get('visual_direction')=='cutout_v1' else .25)
+        words = validate_words(transcription.get('words'),overlap_tolerance=.6 if config.get('visual_direction') in ('cutout_v1','ai_video_v1') else .25)
         word_file.write_text(json.dumps(words, ensure_ascii=False), encoding='utf-8')
     words = validate_words(json.loads(word_file.read_text(encoding='utf-8')))
     with wave.open(str(voice_file), 'rb') as wav:
@@ -273,6 +273,23 @@ def prepare(config, getenv, root, folder):
                   timeline=alignment['scenes'] if alignment else None,
                   content_profile=config.get('content_profile', 'documentary'), voice=config['voice'])
     render = reference_visuals.apply(render, config, folder, script_hash)
+    if config.get('visual_direction') == 'ai_video_v1':
+        if not mythology or not alignment:raise ValueError('Native AI video requires source-reviewed mythology and actual speech timing')
+        from .engine import video_director,source_review as stage_source_review
+        from .engine.style import STYLE_SHA256,reference_bytes
+        board=video_director.prepare(plan,alignment['scenes'],story,folder,
+            lambda prompt,**kwargs:engine_json(config,getenv,prompt,**kwargs),
+            lambda stage:stage_source_review.run(stage,plan,story,folder,getenv,checked,post))
+        staged=dict(plan=plan,board=board,script_sha256=script_hash,style_sha256=STYLE_SHA256,
+                    stage_sha256=video_director.fingerprint(board))
+        if not config.get('style_reference_sha256'):raise ValueError('Native AI video requires the shared visual-style reference')
+        (folder/'Style.png').write_bytes(reference_bytes(root,config['style_reference_sha256']))
+        staged['style_reference_sha256']=config['style_reference_sha256']
+        (folder/'engine-stage.json').write_text(json.dumps(staged,ensure_ascii=False),encoding='utf-8')
+        render.update(visual_direction='ai_video_v1',script_sha256=script_hash,style_sha256=STYLE_SHA256,
+            stage_sha256=staged['stage_sha256'],style_reference_sha256=config['style_reference_sha256'],
+            scenes=[s['motion'] for s in board['shots']],timeline=video_director.timeline(board,alignment['scenes']),
+            seed_images=[f'keyframe-{i:02}.png' for i in range(36)])
     if config.get('visual_direction') == 'cutout_v1':
         if not mythology or not alignment:
             raise ValueError('The cutout engine requires a source-reviewed mythology script and speech timing')

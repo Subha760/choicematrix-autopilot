@@ -26,15 +26,17 @@ def automation_readiness(store):
     qualified=[]
     for job in store.jobs():
         manifest=job.get('manifest',{})
-        if (job['config'].get('visual_direction')=='cutout_v1' and job.get('status') in ('ready','complete')
+        native=config.get('visual_direction')=='ai_video_v1'
+        if (job['config'].get('visual_direction')==config.get('visual_direction') and job.get('status') in ('ready','complete')
                 and manifest.get('style_sha256')==STYLE_SHA256
                 and manifest.get('style_reference_sha256')==config.get('style_reference_sha256')
                 and passed(job.get('visual_review',{}),manifest)
-                and passed(job.get('template_review',{}),job.get('template_manifest',{}))
+                and (native or passed(job.get('template_review',{}),job.get('template_manifest',{})))
                 and job.get('motion_review',{}).get('video_sha256')==manifest.get('sha256')
                 and job.get('motion_review',{}).get('verdict')=='pass'):
             qualified.append(job)
-    if not qualified:missing.append('completed same-style Reel, deity/vanara templates and actual motion review')
+    if not qualified:missing.append('completed native AI-video Reel and actual motion review' if config.get('visual_direction')=='ai_video_v1'
+                                   else 'completed same-style Reel, deity/vanara templates and actual motion review')
     return {'ready':not missing,'missing':missing,'qualified_jobs':[j['id'] for j in qualified]}
 
 
@@ -104,6 +106,11 @@ model-drawn text/logos, or a stage that does not depict the spoken events. Style
 framing. Static contact sheets cannot prove motion quality: assess only visible evidence, never invent an observation.
 Only return pass if ALL checks pass and issues is empty. These are review artifacts, not permission to publish.
 APPROVED INPUTS: '''+json.dumps(saved,ensure_ascii=False)
+    if job['config'].get('visual_direction')=='ai_video_v1':
+        prompt=('Review a real AI-generated moving-shot film, not a puppet animation. Image 1 contains canonical '
+                'character references. Image 2 shows start/middle/end frames for each of 36 shots, left-to-right, top-to-bottom. '
+                'Compare identity and anatomy across these time samples; reject face/costume drift, flicker, morphing or '
+                'unprompted objects that are visible. Image 3 is the shared drawing-style guide. '+prompt)
     review = generate(prompt,images)
     if (not isinstance(review,dict) or set(review)!={'verdict','checks','issues'}
             or review['verdict'] not in ('pass','needs_review') or not isinstance(review['checks'],dict)

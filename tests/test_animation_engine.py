@@ -343,5 +343,34 @@ class AnimationEngineTests(unittest.TestCase):
         self.assertEqual(cut.getpixel((150,150))[3],0)
         self.assertEqual(cut.getpixel((30,30))[3],255)
 
+    def test_native_video_has_thirty_six_continuous_unretimed_shots(self):
+        from autoposter.reels.engine import video_director
+        _,plan,timing=story()
+        board={'shots':[dict(character_ids=['traveller'],frame='An expressive adult traveller in an ornate indigo and ochre forest scene, attentive and standing beside the river.',
+            motion='The traveller turns the head, raises one hand slowly and blinks while leaves drift past the camera.') for _ in range(36)]}
+        video_director.validate(board,plan,timing)
+        cuts=video_director.timeline(board,timing)
+        self.assertEqual(len(cuts),36);self.assertEqual(cuts[0]['start'],0);self.assertEqual(cuts[-1]['end'],120)
+        self.assertTrue(all(2<=c['end']-c['start']<=6 for c in cuts))
+        self.assertTrue(all(a['end']==b['start'] for a,b in zip(cuts,cuts[1:])))
+        board['shots'][0]['character_ids']=['invented']
+        with self.assertRaises(ValueError):video_director.validate(board,plan,timing)
+
+    def test_video_model_uses_image_conditioning_and_both_noise_experts(self):
+        from autoposter.reels.engine import video_models
+        graph=video_models.graph(video_models.SPEC,'The character slowly turns and raises a hand.',123,'scene00',65,'keyframe-00.png')
+        self.assertEqual(graph['8']['class_type'],'WanImageToVideo')
+        self.assertEqual(graph['1']['class_type'],'UnetLoaderGGUFAdvanced')
+        self.assertEqual(graph['15']['inputs']['end_at_step'],2)
+        self.assertEqual(graph['16']['inputs']['start_at_step'],2)
+        self.assertEqual(graph['16']['inputs']['latent_image'],['15',0])
+        self.assertEqual(graph['10']['class_type'],'SaveImage')
+        with self.assertRaises(ValueError):video_models.graph({},'x',1,'scene00',65,'../secret.png')
+
+    def test_native_worker_bundle_cannot_invoke_the_cutout_renderer(self):
+        source=bundle.source_code(ROOT,native=True)
+        self.assertIn('engine.video_worker import main',source)
+        self.assertNotIn('engine.worker import main',source)
+
 
 if __name__=='__main__':unittest.main()

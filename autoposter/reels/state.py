@@ -37,9 +37,9 @@ def validate(config):
             raise ValueError(f'Invalid {name}')
     if config.get('content_profile', 'documentary') not in ('documentary', 'mythology_cutout'):
         raise ValueError('Unknown Reel content profile')
-    if config.get('visual_direction', 'legacy') not in ('legacy', 'reference_v2', 'cutout_v1'):
+    if config.get('visual_direction', 'legacy') not in ('legacy', 'reference_v2', 'cutout_v1','ai_video_v1'):
         raise ValueError('Unknown visual direction')
-    if config.get('visual_direction') == 'cutout_v1' and config.get('content_profile') != 'mythology_cutout':
+    if config.get('visual_direction') in ('cutout_v1','ai_video_v1') and config.get('content_profile') != 'mythology_cutout':
         raise ValueError('The illustrated animation engine requires the mythology profile')
     if config.get('style_reference_sha256') and not re.fullmatch(r'[a-f0-9]{64}',config['style_reference_sha256']):
         raise ValueError('Invalid shared visual-reference fingerprint')
@@ -111,7 +111,7 @@ class Store:
                 return None
             if any(j['status'] not in ('complete', 'cancelled', 'failed') for j in jobs):
                 raise ValueError('A Reel is already pending; finish or inspect it first')
-            if slot and config.get('visual_direction') == 'cutout_v1':
+            if slot and config.get('visual_direction') in ('cutout_v1','ai_video_v1'):
                 from .storytelling import sources
                 catalog=sources(self.root)
                 used={j.get('entry',{}).get('story',{}).get('id') or j['config'].get('story_id')
@@ -138,6 +138,8 @@ class Store:
             lines.append('Video style: designed 2D characters and moving shots; awaiting visual review')
         if config.get('visual_direction') == 'cutout_v1':
             lines.append('Video style: generated character rigs, expressions, gestures and 36 cuts; visual QC required')
+        if config.get('visual_direction') == 'ai_video_v1':
+            lines.append('Video style: 36 real AI-generated moving clips, guided by consistent character/style references')
         for job in self.jobs()[-3:]:
             lines.append(f"{job['id']}: {job['status']}" + (' · ' + job['error'] if job.get('error') else ''))
         return '\n'.join(lines)

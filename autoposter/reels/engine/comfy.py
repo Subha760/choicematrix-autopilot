@@ -55,23 +55,29 @@ def install(directory):
 
 
 class Runtime:
-    def __init__(self, directory, log):
+    def __init__(self, directory, log, video=False):
         self.directory, self.log, self.process = Path(directory), Path(log), None
+        self.video=video
 
     def __enter__(self):
         self.logfile = self.log.open('a')
-        self.process = subprocess.Popen([sys.executable, str(self.directory / 'main.py'),
+        arguments=[sys.executable, str(self.directory / 'main.py'),
             '--listen', '127.0.0.1', '--port', '8188', '--cuda-device', '0', '--force-fp16',
             '--fp16-text-enc', '--fp32-vae', '--disable-all-custom-nodes', '--disable-partner-nodes',
             '--disable-auto-launch', '--disable-dynamic-vram', '--disable-pinned-memory',
-            '--use-pytorch-cross-attention', '--cache-none'], cwd=self.directory,
+            '--use-pytorch-cross-attention', '--cache-none']
+        if self.video:
+            arguments.remove('--fp32-vae');arguments.append('--fp16-vae')
+            arguments+=['--whitelist-custom-nodes','ComfyUI-GGUF']
+        self.process = subprocess.Popen(arguments, cwd=self.directory,
             stdout=self.logfile, stderr=subprocess.STDOUT)
         deadline = time.monotonic() + 180
         while True:
             try:
                 response = requests.get(BASE + '/object_info', timeout=10)
                 response.raise_for_status()
-                if not {'ReferenceLatent', 'Flux2Scheduler', 'EmptyFlux2LatentImage'} <= response.json().keys():
+                required={'UnetLoaderGGUFAdvanced','WanImageToVideo'} if self.video else {'ReferenceLatent','Flux2Scheduler','EmptyFlux2LatentImage'}
+                if not required <= response.json().keys():
                     self.__exit__(None, None, None)
                     raise ValueError('Required native Klein nodes are unavailable')
                 return self
