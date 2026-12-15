@@ -158,6 +158,37 @@ class ReelTests(unittest.TestCase):
         client.submit.assert_not_called()
         self.assertEqual(job['status'], 'ready')
 
+    def test_long_kaggle_queue_keeps_polling_existing_job_without_resubmitting(self):
+        job = self.job(status='rendering')
+        job['gpu_reserved_at'] = (datetime.now(timezone.utc)-timedelta(days=2)).isoformat()
+        client = FakeKaggle('owner')
+        client.status = Mock(return_value='queued')
+        client.submit = Mock(side_effect=AssertionError('must not submit again'))
+        controller.advance(self.store, job, lambda _: client)
+        self.assertEqual(job['status'], 'rendering')
+        self.assertEqual(job['kaggle_status'], 'queued')
+        self.assertIn('Waiting for a free Kaggle GPU', job['error'])
+        self.assertNotIn('kaggle_started_at', job)
+        client.submit.assert_not_called()
+
+    def test_first_running_poll_after_long_queue_starts_its_own_render_clock(self):
+        job = self.job(status='rendering', error='Waiting for a free Kaggle GPU; video generation has not started')
+        job['gpu_reserved_at'] = (datetime.now(timezone.utc)-timedelta(days=2)).isoformat()
+        client = FakeKaggle('owner')
+        client.status = Mock(return_value='running')
+        controller.advance(self.store, job, lambda _: client)
+        self.assertEqual(job['status'], 'rendering')
+        self.assertIsNone(job['error'])
+        self.assertLess(datetime.now(timezone.utc)-datetime.fromisoformat(job['kaggle_started_at']), timedelta(seconds=5))
+
+    def test_running_job_timeout_still_stops_for_inspection(self):
+        job = self.job(status='rendering')
+        job['kaggle_started_at'] = (datetime.now(timezone.utc)-timedelta(days=2)).isoformat()
+        client = FakeKaggle('owner')
+        client.status = Mock(return_value='running')
+        controller.advance(self.store, job, lambda _: client)
+        self.assertEqual(job['status'], 'needs_attention')
+
     def test_interrupted_ai_preparation_never_automatically_repeats_generation(self):
         job = self.job(status='preparing')
         prepare = Mock(side_effect=AssertionError('must not generate again'))

@@ -242,9 +242,15 @@ def advance(store, job, client_factory=Client, prepare=ai.prepare):
         elif status in ('running', 'queued'):
             job['status'] = 'rendering'
             if status=='queued':job['error']='Waiting for a free Kaggle GPU; video generation has not started'
-            elif (job.get('error') or '').startswith('Waiting for a free Kaggle GPU'):job['error']=None
+            else:
+                job.setdefault('kaggle_started_at', utcnow())
+                if (job.get('error') or '').startswith('Waiting for a free Kaggle GPU'):job['error']=None
             store.save(job)
-        if job['status'] == 'rendering' and datetime.now(timezone.utc) - datetime.fromisoformat(job['gpu_reserved_at']) > timedelta(hours=24):
+        # Queue time is outside our control and consumes no render budget. Keep checking
+        # the same submitted run; never abandon it or submit a duplicate just for waiting.
+        timeout_start = job.get('kaggle_started_at') or job['gpu_reserved_at']
+        if (job['status'] == 'rendering' and status != 'queued'
+                and datetime.now(timezone.utc) - datetime.fromisoformat(timeout_start) > timedelta(hours=24)):
             job.update(status='needs_attention', error='Kaggle did not finish within 24 hours; inspect the existing job')
             store.save(job)
     elif job['status'] == 'ready':
