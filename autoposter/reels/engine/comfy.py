@@ -18,7 +18,7 @@ def run(command, timeout=600, **kwargs):
     subprocess.run(command, check=True, timeout=timeout, **kwargs)
 
 
-def install(directory):
+def install(directory, image_models=True):
     directory = Path(directory)
     if not directory.exists():
         run(['git', 'clone', '--depth', '1', '--branch', 'v0.47.0',
@@ -31,7 +31,7 @@ def install(directory):
                                     for n in ('torch', 'torchvision', 'numpy')))
     run([sys.executable, '-m', 'pip', 'install', '--no-cache-dir', '-r',
          str(directory / 'requirements.txt'), '-c', str(constraints)])
-    for spec in json.loads(Path(__file__).with_name('models.json').read_text()):
+    for spec in json.loads(Path(__file__).with_name('models.json').read_text()) if image_models else []:
         target = directory / 'models' / spec['directory'] / spec['name']
         target.parent.mkdir(parents=True, exist_ok=True)
         marker = target.with_suffix('.sha256')
@@ -56,6 +56,8 @@ def install(directory):
 
 class Runtime:
     def __init__(self, directory, log, video=False):
+        if video not in (False, True, 'wan_t2v'):
+            raise ValueError('Unknown reviewed ComfyUI runtime')
         self.directory, self.log, self.process = Path(directory), Path(log), None
         self.video=video
 
@@ -68,7 +70,7 @@ class Runtime:
             '--use-pytorch-cross-attention', '--cache-none']
         if self.video:
             arguments.remove('--fp32-vae');arguments.append('--fp16-vae')
-            arguments+=['--whitelist-custom-nodes','ComfyUI-GGUF']
+            if self.video is True:arguments+=['--whitelist-custom-nodes','ComfyUI-GGUF']
         self.process = subprocess.Popen(arguments, cwd=self.directory,
             stdout=self.logfile, stderr=subprocess.STDOUT)
         deadline = time.monotonic() + 180
@@ -76,10 +78,12 @@ class Runtime:
             try:
                 response = requests.get(BASE + '/object_info', timeout=10)
                 response.raise_for_status()
-                required={'UnetLoaderGGUFAdvanced','WanImageToVideo'} if self.video else {'ReferenceLatent','Flux2Scheduler','EmptyFlux2LatentImage'}
+                required=({'UNETLoader','EmptyHunyuanLatentVideo'} if self.video=='wan_t2v' else
+                    {'UnetLoaderGGUFAdvanced','WanImageToVideo'} if self.video else
+                    {'ReferenceLatent','Flux2Scheduler','EmptyFlux2LatentImage'})
                 if not required <= response.json().keys():
                     self.__exit__(None, None, None)
-                    raise ValueError('Required native Klein nodes are unavailable')
+                    raise ValueError('Required reviewed model nodes are unavailable')
                 return self
             except requests.RequestException:
                 if self.process.poll() is not None or time.monotonic() > deadline:

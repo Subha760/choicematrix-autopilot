@@ -5,7 +5,7 @@ import zipfile
 from pathlib import Path
 
 
-def source_code(root,native=False):
+def source_code(root,native=False,benchmark=False):
     root = Path(root)
     memory = io.BytesIO()
     with zipfile.ZipFile(memory,'w',zipfile.ZIP_DEFLATED) as archive:
@@ -16,9 +16,13 @@ def source_code(root,native=False):
         if native:
             for name in ('video_director.py','video_worker.py','video_models.py','video-models.json'):
                 archive.write(root/'autoposter/reels/engine'/name,'autoposter/reels/engine/'+name)
+        if benchmark:
+            if not native:raise ValueError('T2V qualification requires the native storyboard modules')
+            for name in ('t2v.py','t2v-models.json'):
+                archive.write(root/'autoposter/reels/engine'/name,'autoposter/reels/engine/'+name)
         archive.write(root/'autoposter/reels/kaggle_worker.py','autoposter/reels/kaggle_worker.py')
     encoded = base64.b64encode(memory.getvalue()).decode()
     return ("import base64,io,zipfile,sys\nfrom pathlib import Path\n"
             "root=Path('/kaggle/temp/cm-engine-code');root.mkdir(parents=True,exist_ok=True)\n"
             f"zipfile.ZipFile(io.BytesIO(base64.b64decode({encoded!r}))).extractall(root)\n"
-            "sys.path.insert(0,str(root))\nfrom autoposter.reels.engine."+('video_worker' if native else 'worker')+" import main\nmain()\n")
+            "sys.path.insert(0,str(root))\nfrom autoposter.reels.engine."+('t2v' if benchmark else 'video_worker' if native else 'worker')+" import main\nmain()\n")

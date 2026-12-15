@@ -1,5 +1,18 @@
 # Reusable Hindi mythology AI-video pipeline
 
+## Text-to-video candidate test
+
+At the owner's request, `engine.t2v` qualifies Wan 2.1 T2V 1.3B using three source-reviewed narrative
+shots, repeated canonical character descriptions and the existing Charon narration. It generates the entire
+native shot duration directly from text, without image generation, loops or slowed footage. The fixed
+30-step native ComfyUI workflow uses pinned FP16 weights and no custom or paid nodes. Model work remains
+on Kaggle; the VM only submits and polls. This is a candidate test, not a claim of consistent character quality.
+
+The result is `t2v-preview.mp4` plus `benchmark-manifest.json`, explicitly marked unpublished and unqualified.
+It cannot pass the full Reel contract or unlock the weekly publishing gate. Inspect real motion, faces,
+costumes, anatomy and style before promoting this model into the full two-minute pipeline. It still needs
+a free Kaggle GPU allocation; changing model weights does not bypass the allocation queue.
+
 ## Active direction: actual AI-generated moving shots
 
 The owner selected `ai_video_v1`. This is the default for `/reel engine` and the engine CLI. It generates

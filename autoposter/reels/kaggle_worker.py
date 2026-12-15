@@ -260,8 +260,9 @@ def assemble(temp, source, plan, clips, spec_names, destination):
     (destination.parent / 'manifest.json').write_text(json.dumps(manifest))
 
 
-def generate_scene(comfy, spec, prompt, index, temp, process, duration=10, start_image=None, crop=None):
-    frames = native_frames(duration, spec['fps']) if start_image else 49
+def generate_scene(comfy, spec, prompt, index, temp, process, duration=10, start_image=None, crop=None, native_motion=False):
+    native = bool(start_image) or native_motion
+    frames = native_frames(duration, spec['fps']) if native else 49
     graph = workflow(spec, prompt, 7602026 + index * 997, f'scene{index:02}', frames, start_image, crop)
     response = requests.post(BASE + '/prompt', json={'prompt': graph}, timeout=60)
     response.raise_for_status()
@@ -289,8 +290,8 @@ def generate_scene(comfy, spec, prompt, index, temp, process, duration=10, start
             run(['ffmpeg', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', str(listing),
                  '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-r', str(spec['fps']), str(raw)])
             clip = temp / f'clip{index:02}.mp4'
-            source_args = ['-i', str(raw)] if start_image else ['-stream_loop', '-1', '-i', str(raw)]
-            pace = '' if start_image else 'setpts=1.5*PTS,'
+            source_args = ['-i', str(raw)] if native else ['-stream_loop', '-1', '-i', str(raw)]
+            pace = '' if native else 'setpts=1.5*PTS,'
             run(['ffmpeg', '-v', 'error', '-y'] + source_args + ['-t', f'{duration:.8f}',
                  '-vf', pace+'scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1',
                  '-r', '24', '-an', '-c:v', 'libx264', '-preset', 'fast', '-crf', '23', '-pix_fmt', 'yuv420p', str(clip)])

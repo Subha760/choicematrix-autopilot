@@ -194,7 +194,8 @@ class Client:
         for item in response.files or []:
             if item.file_name in ('reel.mp4', 'manifest.json', 'asset-review.jpg', 'frame-review.jpg','style-review.jpg',
                                  'rig-validation.mp4','rig-validation.json','rig-review.jpg','rig-asset-review.jpg',
-                                 'engine-error.json','engine-progress.json','engine-runtime.log'):
+                                 'engine-error.json','engine-progress.json','engine-runtime.log',
+                                 't2v-preview.mp4','t2v-review.jpg','benchmark-manifest.json'):
                 if not safe_output_url(item.url):
                     raise ValueError('Kaggle output URL is outside the approved storage hosts')
                 outputs[item.file_name] = item.url
