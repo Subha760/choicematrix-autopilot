@@ -66,5 +66,16 @@ class TextVideoTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):t2v.main()
         install.assert_not_called()
 
+    def test_qualification_status_uses_exact_owner_and_kaggle_title_slug(self):
+        client=kaggle.Client.__new__(kaggle.Client);client.owner='owner'
+        ident='a'*20
+        job=dict(id=ident,kernel='owner/cm-wan-t2v-qualification-'+ident,
+                 qualification='wan_t2v',review_preview=True,publishable=False)
+        self.assertEqual(client.owned(job,'kernel'),job['kernel'])
+        for changed in (dict(job,kernel='other/cm-wan-t2v-qualification-'+ident),
+                        dict(job,kernel='owner/unrelated'),dict(job,publishable=True),
+                        dict(job,qualification=None)):
+            with self.assertRaises(ValueError):client.owned(changed,'kernel')
+
 
 if __name__=='__main__':unittest.main()

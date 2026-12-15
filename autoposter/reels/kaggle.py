@@ -89,6 +89,10 @@ class Client:
         if not re.fullmatch(r'[a-f0-9]{20}', job['id']):
             raise ValueError('Invalid job identity')
         prefix = 'cm-reel-' if kind == 'kernel' else 'cm-reel-input-'
+        if kind=='kernel' and job.get('qualification')=='wan_t2v':
+            if job.get('review_preview') is not True or job.get('publishable') is not False:
+                raise ValueError('Text-to-video qualification must remain unpublished')
+            prefix='cm-wan-t2v-qualification-'
         expected = self.owner + '/' + prefix + job['id']
         if job.get(kind) != expected:
             raise ValueError('Refusing to access a resource outside this app-owned job')

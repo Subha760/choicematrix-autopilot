@@ -158,6 +158,24 @@ class ReelTests(unittest.TestCase):
         client.submit.assert_not_called()
         self.assertEqual(job['status'], 'ready')
 
+    def test_candidate_completion_only_requests_review_even_with_auto_publish_enabled(self):
+        job=self.job(status='benchmark_rendering',qualification='wan_t2v',review_preview=True,publishable=False)
+        job['config']['auto_publish']=True
+        client=FakeKaggle('owner');client.result=Mock(side_effect=AssertionError('preview is not a public Reel'))
+        with patch.object(controller.platforms,'instagram') as publish:
+            controller.advance(self.store,job,lambda _:client)
+        self.assertEqual(job['status'],'needs_visual_review')
+        client.result.assert_not_called();publish.assert_not_called()
+
+    def test_queued_candidate_is_monitored_without_preparation_or_resubmission(self):
+        job=self.job(status='benchmark_rendering',qualification='wan_t2v',review_preview=True,publishable=False)
+        client=FakeKaggle('owner');client.status=Mock(return_value='queued');client.submit=Mock()
+        prepare=Mock()
+        controller.advance(self.store,job,lambda _:client,prepare)
+        self.assertEqual(job['status'],'benchmark_rendering')
+        self.assertEqual(job['kaggle_status'],'queued')
+        client.submit.assert_not_called();prepare.assert_not_called()
+
     def test_long_kaggle_queue_keeps_polling_existing_job_without_resubmitting(self):
         job = self.job(status='rendering')
         job['gpu_reserved_at'] = (datetime.now(timezone.utc)-timedelta(days=2)).isoformat()

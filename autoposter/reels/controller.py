@@ -180,6 +180,19 @@ def advance(store, job, client_factory=Client, prepare=ai.prepare):
         return
     client = client_factory(config['kaggle_owner'])
     folder = store.directory / 'jobs' / job['id']
+    if job.get('qualification')=='wan_t2v':
+        # Candidate previews never enter preparation, publication, or destructive cleanup.
+        status=client.status(job)
+        job['kaggle_status']=status
+        if status=='complete':
+            job.update(status='needs_visual_review',ready_at=utcnow(),
+                error='Text-to-video preview finished; inspect actual motion and identity before a full Reel')
+        elif status in ('error','failed','cancelled','canceled'):
+            job.update(status='failed',error='Text-to-video qualification failed; no automatic GPU rerun')
+        elif status in ('queued','running'):
+            job.update(status='benchmark_rendering',error='Waiting for a free Kaggle GPU' if status=='queued' else None)
+        store.save(job)
+        return
     if job['status'] == 'queued':
         checks = preflight(config)
         if not all(checks.values()):
@@ -270,7 +283,7 @@ def advance(store, job, client_factory=Client, prepare=ai.prepare):
 
 
 ACTIVE = {'queued', 'preparing', 'inputs_uploading', 'inputs_processing', 'submitting', 'rendering',
-          'ready', 'publishing', 'cleaning'}
+          'ready', 'publishing', 'cleaning','benchmark_submitting','benchmark_rendering'}
 
 
 def tick(store):
