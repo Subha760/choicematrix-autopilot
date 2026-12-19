@@ -2,6 +2,23 @@
   "version": 1,
   "stories": [
     {
+      "id": "ruru-pramadvara-half-life",
+      "title": "Ruru and Pramadvara: half a lifetime and the lesson of compassion",
+      "kind": "scriptural_narrative",
+      "attribution": "Mahabharata, Adi Parva, Pauloma Parva, sections VIII–XI (K. M. Ganguli translation)",
+      "url": "https://en.wikisource.org/wiki/The_Mahabharata/Book_1:_Adi_Parva/Section_IX",
+      "corroboration_url": "https://en.wikisource.org/wiki/The_Mahabharata/Book_1:_Adi_Parva/Section_XI",
+      "research_urls": [
+        "https://en.wikisource.org/wiki/The_Mahabharata/Book_1:_Adi_Parva/Section_VIII",
+        "https://en.wikisource.org/wiki/The_Mahabharata/Book_1:_Adi_Parva/Section_IX",
+        "https://en.wikisource.org/wiki/The_Mahabharata/Book_1:_Adi_Parva/Section_X",
+        "https://en.wikisource.org/wiki/The_Mahabharata/Book_1:_Adi_Parva/Section_XI"
+      ],
+      "context_phrase": "महाभारत के आदिपर्व की इस कथा में",
+      "evidence": "Section VIII: Sage Sthulakesa raises Pramadvara in his hermitage. Ruru loves her, and their fathers arrange their marriage. Shortly before the wedding she accidentally steps on a snake while with companions, is bitten and dies. Section IX: Grieving Ruru withdraws into the forest. A celestial messenger explains the divinely provided means: Ruru can give half his own lifespan to Pramadvara. He willingly agrees. The messenger and her Gandharva father approach Dharma-raja, who assents. Pramadvara revives as though waking, with half Ruru's life. They subsequently marry with due rites and are devoted to each other. Ruru nevertheless vows to kill snakes. In the forest he raises his staff against an old Dundubha snake, which protests that it has done him no harm. Section X: The Dundubha distinguishes its harmless kind from snakes that bite. Ruru spares it. It identifies itself as sage Sahasrapat, transformed by a curse. Section XI: The sage regains his form upon meeting Ruru and teaches him to spare life, be gentle, benevolent, truthful and forgiving. An original concluding reflection contrasting life-giving love with anger at innocents may be clearly presented as the narrator's reflection, never a scripture quotation. In IX and X the vow is explicitly to kill every snake he sees, not merely to avoid snakes. In IX the Dundubha explicitly says it has done Ruru no harm and asks why he would kill it; a faithful indirect Hindi report of that statement is supported, not invented dialogue.",
+      "avoid": "Do not say Ruru defeated death in battle, physically met Yama himself, donated blood or organs, sacrificed his whole life, or received immortality. Do not invent wedding interruption, cosmic storms, dialogue, the exact number of years, or a new divine boon. Show no graphic snakebite, killing or injury. Do not portray the snake as poisonous or claim all snakes are safe. Do not claim this story is historically proven or unknown to everyone. Attribute it to this Mahabharata telling; the ending is reflection, not a fabricated verse."
+    },
+    {
       "id": "hanuman-tail-fire",
       "title": "Why Hanuman's burning tail did not hurt him",
       "kind": "scriptural_narrative",

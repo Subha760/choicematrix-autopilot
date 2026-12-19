@@ -76,6 +76,28 @@ class ReelTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.store.configure(**changes)
 
+    def test_online_preflight_checks_platform_access_for_native_and_cutout_video(self):
+        for direction in ('ai_video_v1', 'cutout_v1'):
+            with self.subTest(direction=direction):
+                config = self.configured(visual_direction=direction, content_profile='mythology_cutout',
+                                         tts_model='gemini-3.8-flash-lite-tts', voice='Charon')
+                models = Mock(ok=True)
+                models.json.return_value = {'models': [
+                    {'name': 'models/'+config['gemini_model']},
+                    {'name': 'models/'+config['tts_model']}]}
+                instagram = Mock(ok=True)
+                instagram.json.return_value = {'id': 'ig-fixture'}
+                facebook = Mock(ok=False)
+                with patch.dict('os.environ', {'GEMINI_API_KEY': 'fixture-key',
+                        'GROQ_API_KEY': 'fixture-key', 'META_PAGE_TOKEN': 'fixture-token',
+                        'IG_USER_ID': 'ig-fixture', 'FB_PAGE_ID': 'fb-fixture'}), \
+                     patch.object(controller.requests, 'get', side_effect=[models, instagram, facebook]) as get:
+                    checks = controller.preflight(config, online=True, client_factory=FakeKaggle)
+                self.assertTrue(checks['ig_account_access'])
+                self.assertFalse(checks['fb_account_access'])
+                self.assertFalse(all(checks.values()))
+                self.assertEqual(get.call_count, 3)
+
     def test_schedule_one_job_per_week_and_no_catchup_on_wrong_day(self):
         config = self.configured(enabled=True)
         now = datetime(2026, 12, 13, 18, 1, tzinfo=controller.IST)
@@ -135,6 +157,55 @@ class ReelTests(unittest.TestCase):
         controller.advance(self.store, job, lambda _: client)
         client.submit.assert_not_called()
         self.assertEqual(job['status'], 'ready')
+
+    def test_candidate_completion_only_requests_review_even_with_auto_publish_enabled(self):
+        job=self.job(status='benchmark_rendering',qualification='wan_t2v',review_preview=True,publishable=False)
+        job['config']['auto_publish']=True
+        client=FakeKaggle('owner');client.result=Mock(side_effect=AssertionError('preview is not a public Reel'))
+        with patch.object(controller.platforms,'instagram') as publish:
+            controller.advance(self.store,job,lambda _:client)
+        self.assertEqual(job['status'],'needs_visual_review')
+        client.result.assert_not_called();publish.assert_not_called()
+
+    def test_queued_candidate_is_monitored_without_preparation_or_resubmission(self):
+        job=self.job(status='benchmark_rendering',qualification='wan_t2v',review_preview=True,publishable=False)
+        client=FakeKaggle('owner');client.status=Mock(return_value='queued');client.submit=Mock()
+        prepare=Mock()
+        controller.advance(self.store,job,lambda _:client,prepare)
+        self.assertEqual(job['status'],'benchmark_rendering')
+        self.assertEqual(job['kaggle_status'],'queued')
+        client.submit.assert_not_called();prepare.assert_not_called()
+
+    def test_long_kaggle_queue_keeps_polling_existing_job_without_resubmitting(self):
+        job = self.job(status='rendering')
+        job['gpu_reserved_at'] = (datetime.now(timezone.utc)-timedelta(days=2)).isoformat()
+        client = FakeKaggle('owner')
+        client.status = Mock(return_value='queued')
+        client.submit = Mock(side_effect=AssertionError('must not submit again'))
+        controller.advance(self.store, job, lambda _: client)
+        self.assertEqual(job['status'], 'rendering')
+        self.assertEqual(job['kaggle_status'], 'queued')
+        self.assertIn('Waiting for a free Kaggle GPU', job['error'])
+        self.assertNotIn('kaggle_started_at', job)
+        client.submit.assert_not_called()
+
+    def test_first_running_poll_after_long_queue_starts_its_own_render_clock(self):
+        job = self.job(status='rendering', error='Waiting for a free Kaggle GPU; video generation has not started')
+        job['gpu_reserved_at'] = (datetime.now(timezone.utc)-timedelta(days=2)).isoformat()
+        client = FakeKaggle('owner')
+        client.status = Mock(return_value='running')
+        controller.advance(self.store, job, lambda _: client)
+        self.assertEqual(job['status'], 'rendering')
+        self.assertIsNone(job['error'])
+        self.assertLess(datetime.now(timezone.utc)-datetime.fromisoformat(job['kaggle_started_at']), timedelta(seconds=5))
+
+    def test_running_job_timeout_still_stops_for_inspection(self):
+        job = self.job(status='rendering')
+        job['kaggle_started_at'] = (datetime.now(timezone.utc)-timedelta(days=2)).isoformat()
+        client = FakeKaggle('owner')
+        client.status = Mock(return_value='running')
+        controller.advance(self.store, job, lambda _: client)
+        self.assertEqual(job['status'], 'needs_attention')
 
     def test_interrupted_ai_preparation_never_automatically_repeats_generation(self):
         job = self.job(status='preparing')
@@ -282,6 +353,7 @@ class ReelTests(unittest.TestCase):
         folder.mkdir()
         for name in ('render.json','words.json','narration.wav','Hindi.ttf','.env','plan.json'):
             (folder/name).write_bytes(b'fixture')
+        (folder/'render.json').write_text('{}')
         client = kaggle.Client.__new__(kaggle.Client)
         client.owner, client.api = 'owner', Mock()
         client.api.dataset_create_new.return_value = SimpleNamespace(error=None)
