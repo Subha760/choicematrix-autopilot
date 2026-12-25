@@ -1,6 +1,7 @@
 """Standalone Kaggle GPU worker. No API keys, VM callbacks, paid nodes or publishing code.
 
-Outputs only reel.mp4 and manifest.json. Model weights, frames and intermediates are temporary.
+Outputs reel.mp4, manifest.json and small progress/error diagnostics.
+Model weights, frames and intermediates are temporary.
 """
 import hashlib
 import json
@@ -27,7 +28,11 @@ TEXT_ENCODER = 'umt5_xxl_fp8_e4m3fn_scaled.safetensors'
 BASE = 'http://127.0.0.1:8188'
 
 
-def workflow(spec, prompt, seed, prefix):
+def workflow(spec, prompt, seed, prefix, frames=49, start_image=None, crop=None):
+    if type(frames) is not int or frames < 49 or frames > 145 or (frames-1) % 4:
+        raise ValueError('Wan shots require 4n+1 frames within the measured short-shot budget')
+    if start_image and (spec['name'] != 'wan22_5b' or not re.fullmatch(r'[A-Za-z0-9_-]+\.png', start_image)):
+        raise ValueError('Image-conditioned shots require a local PNG and Wan 2.2')
     graph = {
         '1': {'class_type': 'UNETLoader', 'inputs': {'unet_name': spec['model'], 'weight_dtype': 'default'}},
         '2': {'class_type': 'CLIPLoader', 'inputs': {'clip_name': TEXT_ENCODER, 'type': 'wan', 'device': 'default'}},
@@ -36,7 +41,7 @@ def workflow(spec, prompt, seed, prefix):
         '5': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'blurry, distorted face, deformed hands, extra fingers, flickering, watermark, text, logo, low quality', 'clip': ['2', 0]}},
         '6': {'class_type': 'ModelSamplingSD3', 'inputs': {'model': ['1', 0], 'shift': spec['shift']}},
         '7': {'class_type': 'Wan22ImageToVideoLatent' if spec['name'] == 'wan22_5b' else 'EmptyHunyuanLatentVideo',
-              'inputs': {'width': 480, 'height': 832, 'length': 49, 'batch_size': 1}},
+              'inputs': {'width': 480, 'height': 832, 'length': frames, 'batch_size': 1}},
         '8': {'class_type': 'KSampler', 'inputs': {'model': ['6', 0], 'seed': seed, 'steps': 20, 'cfg': 5.0,
               'sampler_name': 'uni_pc', 'scheduler': 'simple', 'positive': ['4', 0], 'negative': ['5', 0],
               'latent_image': ['7', 0], 'denoise': 1.0}},
@@ -45,7 +50,23 @@ def workflow(spec, prompt, seed, prefix):
         '10': {'class_type': 'SaveImage', 'inputs': {'images': ['9', 0], 'filename_prefix': prefix}}}
     if spec['name'] == 'wan22_5b':
         graph['7']['inputs']['vae'] = ['3', 0]
+    if start_image:
+        graph['11'] = {'class_type': 'LoadImage', 'inputs': {'image': start_image}}
+        graph['7']['inputs']['start_image'] = ['11', 0]
+        if crop:
+            if len(crop) != 4 or any(type(n) is not int or n < 0 for n in crop) or min(crop[:2]) < 64:
+                raise ValueError('Invalid keyframe crop')
+            width, height, x, y = crop
+            graph['12'] = {'class_type': 'ImageCrop', 'inputs': dict(image=['11', 0], width=width, height=height, x=x, y=y)}
+            graph['7']['inputs']['start_image'] = ['12', 0]
     return graph
+
+
+def native_frames(duration, fps=24):
+    import math
+    if not 2 <= duration <= 6:
+        raise ValueError('Reference-style shots must last two to six seconds')
+    return max(49, math.ceil(duration*fps/4)*4+1)
 
 
 def download_models(comfy, spec):
@@ -84,7 +105,18 @@ def allowed_music(url):
 
 def run(args, timeout=300, cwd=None):
     # No shell interpolation of generated text, file names or filters.
-    subprocess.run(args, check=True, timeout=timeout, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        subprocess.run(args, check=True, timeout=timeout, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or b'').decode('utf-8', errors='replace')[-4000:]
+        raise RuntimeError(f'{Path(args[0]).name} failed: {detail}') from None
+
+
+def progress(stage, completed=0, total=12):
+    record = dict(stage=stage, completed_scenes=completed, total_scenes=total,
+                  updated_at=time.time())
+    Path('/kaggle/working/progress.json').write_text(json.dumps(record))
+    print(json.dumps(record), flush=True)
 
 
 def timestamp(seconds):
@@ -121,13 +153,16 @@ def subtitles(words, ratio):
 def scene_durations(plan):
     timeline = plan.get('timeline')
     if not timeline:
+        if plan.get('visual_direction') == 'reference_v2':
+            raise ValueError('Reference-led shots require their narration-aligned timeline')
         return [10.0] * len(plan['scenes'])
     if len(timeline) != len(plan['scenes']):
         raise ValueError('Scene count and speech timeline disagree')
     previous, durations = 0.0, []
+    lower, upper = (2, 6) if plan.get('visual_direction') == 'reference_v2' else (3, 20)
     for scene in timeline:
         start, end = scene['start'], scene['end']
-        if abs(start-previous) > .001 or not 3 <= end-start <= 20:
+        if abs(start-previous) > .001 or not lower <= end-start <= upper:
             raise ValueError('Invalid or discontinuous narration scene timeline')
         durations.append(end-start)
         previous = end
@@ -165,7 +200,7 @@ def assemble(temp, source, plan, clips, spec_names, destination):
     if mode == 'emphasis':
         if not plan.get('timeline'):
             raise ValueError('Emphasis titles require a measured speech timeline')
-        captions.write_text(emphasis_titles(plan['timeline']), encoding='utf-8')
+        captions.write_text(emphasis_titles(plan.get('overlay_timeline') or plan['timeline']), encoding='utf-8')
     elif mode == 'subtitles':
         captions.write_text(subtitles(words, ratio), encoding='utf-8')
     elif mode != 'none':
@@ -203,7 +238,7 @@ def assemble(temp, source, plan, clips, spec_names, destination):
         filters += ';[voice]loudnorm=I=-16:TP=-1.5:LRA=11[a]'
     command += ['-filter_complex', filters, '-map', '[v]', '-map', '[a]', '-t', '120', '-r', '24',
                 '-c:v', 'libx264', '-preset', 'fast', '-b:v', '2000k', '-maxrate', '2400k', '-bufsize', '4800k',
-                '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', str(destination)]
+                '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ar', '48000', '-b:a', '128k', '-movflags', '+faststart', str(destination)]
     run(command, timeout=600, cwd=temp)
     probe = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_format', '-show_streams',
                                                 '-of', 'json', str(destination)], timeout=30))
@@ -212,7 +247,10 @@ def assemble(temp, source, plan, clips, spec_names, destination):
     manifest = dict(version=1, file='reel.mp4', bytes=destination.stat().st_size,
         sha256=hashlib.sha256(destination.read_bytes()).hexdigest(), width=video['width'], height=video['height'],
         duration=float(probe['format']['duration']), video_codec=video['codec_name'], audio_codec=audio['codec_name'],
-        models=spec_names, generated_shots=len(clips), visual_method='short AI shots looped and retimed',
+        models=spec_names, generated_shots=len(clips),
+        visual_method='native image-conditioned AI shots' if plan.get('visual_direction') == 'reference_v2' else 'short AI shots looped and retimed',
+        keyframe_conditioned=plan.get('visual_direction') == 'reference_v2',
+        looped=plan.get('visual_direction') != 'reference_v2',
         content_profile=plan.get('content_profile', 'documentary'), voice=plan.get('voice'),
         overlay_mode=mode, scene_durations=scene_durations(plan) if 'scenes' in plan else [10.0]*len(clips))
     if (manifest['bytes'] > 48 * 1024 * 1024 or not 119.5 <= manifest['duration'] <= 120.5
@@ -222,8 +260,10 @@ def assemble(temp, source, plan, clips, spec_names, destination):
     (destination.parent / 'manifest.json').write_text(json.dumps(manifest))
 
 
-def generate_scene(comfy, spec, prompt, index, temp, process, duration=10):
-    graph = workflow(spec, prompt, 7602026 + index * 997, f'scene{index:02}')
+def generate_scene(comfy, spec, prompt, index, temp, process, duration=10, start_image=None, crop=None, native_motion=False):
+    native = bool(start_image) or native_motion
+    frames = native_frames(duration, spec['fps']) if native else 49
+    graph = workflow(spec, prompt, 7602026 + index * 997, f'scene{index:02}', frames, start_image, crop)
     response = requests.post(BASE + '/prompt', json={'prompt': graph}, timeout=60)
     response.raise_for_status()
     job_id = response.json()['prompt_id']
@@ -236,8 +276,8 @@ def generate_scene(comfy, spec, prompt, index, temp, process, duration=10):
             if status.get('status', {}).get('status_str') == 'error':
                 raise RuntimeError('Native ComfyUI scene failed')
             images = status.get('outputs', {}).get('10', {}).get('images', [])
-            if len(images) != 49:
-                raise ValueError('Scene did not contain 49 frames')
+            if len(images) != frames:
+                raise ValueError('Scene did not contain all requested native frames')
             listing = temp / f'frames{index}.txt'
             paths = []
             for image in images:
@@ -250,8 +290,10 @@ def generate_scene(comfy, spec, prompt, index, temp, process, duration=10):
             run(['ffmpeg', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', str(listing),
                  '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-r', str(spec['fps']), str(raw)])
             clip = temp / f'clip{index:02}.mp4'
-            run(['ffmpeg', '-v', 'error', '-y', '-stream_loop', '-1', '-i', str(raw), '-t', f'{duration:.8f}',
-                 '-vf', 'setpts=1.5*PTS,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1',
+            source_args = ['-i', str(raw)] if native else ['-stream_loop', '-1', '-i', str(raw)]
+            pace = '' if native else 'setpts=1.5*PTS,'
+            run(['ffmpeg', '-v', 'error', '-y'] + source_args + ['-t', f'{duration:.8f}',
+                 '-vf', pace+'scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1',
                  '-r', '24', '-an', '-c:v', 'libx264', '-preset', 'fast', '-crf', '23', '-pix_fmt', 'yuv420p', str(clip)])
             for path in paths:
                 path.unlink()
@@ -276,8 +318,16 @@ def main():
         raise RuntimeError('This worker runs only inside Kaggle, never on the VM')
     source = find_inputs('/kaggle/input')
     plan = json.loads((source / 'render.json').read_text(encoding='utf-8'))
-    if plan.get('version') != 1 or plan.get('duration') != 120 or len(plan.get('scenes', [])) != 12:
+    native = plan.get('visual_direction') == 'reference_v2'
+    count = len(plan.get('scenes', []))
+    if (plan.get('version') != 1 or plan.get('duration') != 120 or not isinstance(plan.get('scenes'), list)
+            or not (24 <= count <= 48 if native else count == 12)):
         raise ValueError('Invalid render plan')
+    seeds = plan.get('seed_images', [])
+    if native and (not isinstance(seeds, list) or len(seeds) != count
+            or any(not isinstance(s, str) or not re.fullmatch(r'keyframe-[0-9]{2}\.png', s) for s in seeds)
+            or len(set(seeds)) < 12):
+        raise ValueError('Reference-led shots require at least twelve distinct designed keyframes')
     durations = scene_durations(plan)
     def deadline(signum, frame):
         raise TimeoutError('Total free GPU budget exhausted')
@@ -288,6 +338,7 @@ def main():
     comfy = temp / 'ComfyUI'
     process = None
     try:
+        progress('installing', total=count)
         run(['git', 'clone', '--depth', '1', '--branch', 'v0.47.0', 'https://github.com/Comfy-Org/ComfyUI.git', str(comfy)])
         revision = subprocess.check_output(['git', '-C', str(comfy), 'rev-parse', 'HEAD'], text=True).strip()
         if revision != COMFY_COMMIT:
@@ -298,7 +349,13 @@ def main():
         run([sys.executable, '-m', 'pip', 'install', '--no-cache-dir', '-r', str(comfy / 'requirements.txt'),
              '-c', str(constraints)], timeout=900)
         spec = SPECS[0]
+        progress('downloading_models', total=count)
         download_models(comfy, spec)
+        if native:
+            for seed in sorted(set(seeds)):
+                if not (source/seed).is_file() or (source/seed).is_symlink():
+                    raise ValueError('Designed keyframe is missing')
+                shutil.copyfile(source/seed, comfy/'input'/seed)
         with (temp / 'comfy.log').open('w') as log:
             process = subprocess.Popen([sys.executable, str(comfy / 'main.py'), '--listen', '127.0.0.1',
                 '--port', '8188', '--cuda-device', '0', '--force-fp16', '--fp16-text-enc', '--fp32-vae',
@@ -317,12 +374,13 @@ def main():
                     time.sleep(3)
             clips, used = [], []
             for index, prompt in enumerate(plan['scenes']):
-                print(f'Rendering scene {index+1}/12 using {spec["name"]}', flush=True)
+                progress('rendering', index, count)
+                print(f'Rendering scene {index+1}/{count} using {spec["name"]}', flush=True)
                 try:
-                    clip = generate_scene(comfy, spec, prompt, index, temp, process, durations[index])
+                    clip = generate_scene(comfy, spec, prompt, index, temp, process, durations[index], seeds[index] if native else None)
                 except RuntimeError:
                     # Only one fallback, not an endless loop or a paid provider switch.
-                    if spec != SPECS[0] or process.poll() is not None:
+                    if native or spec != SPECS[0] or process.poll() is not None:
                         raise
                     requests.post(BASE + '/free', json={'unload_models': True, 'free_memory': True}, timeout=30)
                     spec = SPECS[1]
@@ -330,11 +388,20 @@ def main():
                     clip = generate_scene(comfy, spec, prompt, index, temp, process, durations[index])
                 clips.append(clip)
                 used.append(spec['name'])
+                progress('rendering', index+1, count)
             process.terminate()
             process.wait(timeout=30)
             process = None
+            progress('assembling', count, count)
             assemble(temp, source, plan, clips, used, Path('/kaggle/working/reel.mp4'))
+        progress('complete', count, count)
         print('Reel complete. Kaggle batch exits now; GPU allocation ends with the job.', flush=True)
+    except Exception as exc:
+        Path('/kaggle/working/render-error.txt').write_text(str(exc)[-8000:])
+        log = temp / 'comfy.log'
+        if log.exists():
+            Path('/kaggle/working/comfy-error.log').write_text(log.read_text(errors='replace')[-24000:])
+        raise
     finally:
         if process is not None:
             process.terminate()
