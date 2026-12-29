@@ -51,6 +51,8 @@ def preflight(config, online=False, client_factory=Client):
             results['mythology_evidence'] = not config.get('story_id') or config['story_id'] in catalog
         except (ValueError, OSError, KeyError):
             results['mythology_evidence'] = False
+    if config.get('visual_direction') == 'cutout_v1':
+        results['animation_title_font'] = (ROOT/'fonts/Poppins-Bold.ttf').is_file()
     for platform in config['platforms']:
         fields = {'ig': ('META_PAGE_TOKEN', 'IG_USER_ID'), 'fb': ('META_PAGE_TOKEN', 'FB_PAGE_ID'),
                   'threads': ('THREADS_ACCESS_TOKEN', 'THREADS_USER_ID')}[platform]
@@ -69,6 +71,16 @@ def preflight(config, online=False, client_factory=Client):
             results['tts_model_available'] = config['tts_model'] in models
         except Exception:
             results['text_model_available'] = results['tts_model_available'] = False
+        if config.get('visual_direction') in ('cutout_v1','ai_video_v1'):
+            for platform in config['platforms']:
+                try:
+                    user_id=getenv({'ig':'IG_USER_ID','fb':'FB_PAGE_ID','threads':'THREADS_USER_ID'}[platform],True)
+                    token=getenv('THREADS_ACCESS_TOKEN' if platform=='threads' else 'META_PAGE_TOKEN',True)
+                    base='https://graph.threads.net/v1.0/' if platform=='threads' else 'https://graph.facebook.com/'+(getenv('META_GRAPH_VERSION') or 'v26.0')+'/'
+                    response=requests.get(base+user_id,params={'fields':'id'},headers={'Authorization':'Bearer '+token},timeout=(10,30))
+                    results[platform+'_account_access']=response.ok and str(response.json().get('id'))==user_id
+                except Exception:
+                    results[platform+'_account_access']=False
     return results
 
 
@@ -113,6 +125,12 @@ class Publisher:
 
 
 def publish(job, store, client):
+    if job['config'].get('visual_direction') in ('cutout_v1','ai_video_v1'):
+        from .engine.review import passed
+        if not passed(job.get('visual_review',{}),job.get('manifest',{})):
+            job.update(status='needs_visual_review',error='Animation quality review has not passed for this media')
+            store.save(job)
+            return
     # Recovering an in-flight mutation is a reconciliation task, not permission to send it again.
     if any(job.get(p, {}).get('status') == 'attempting' for p in job['config']['platforms']):
         job.update(status='needs_reconciliation', error='A publishing response was interrupted; inspect platform IDs before retrying')
@@ -162,6 +180,19 @@ def advance(store, job, client_factory=Client, prepare=ai.prepare):
         return
     client = client_factory(config['kaggle_owner'])
     folder = store.directory / 'jobs' / job['id']
+    if job.get('qualification')=='wan_t2v':
+        # Candidate previews never enter preparation, publication, or destructive cleanup.
+        status=client.status(job)
+        job['kaggle_status']=status
+        if status=='complete':
+            job.update(status='needs_visual_review',ready_at=utcnow(),
+                error='Text-to-video preview finished; inspect actual motion and identity before a full Reel')
+        elif status in ('error','failed','cancelled','canceled'):
+            job.update(status='failed',error='Text-to-video qualification failed; no automatic GPU rerun')
+        elif status in ('queued','running'):
+            job.update(status='benchmark_rendering',error='Waiting for a free Kaggle GPU' if status=='queued' else None)
+        store.save(job)
+        return
     if job['status'] == 'queued':
         checks = preflight(config)
         if not all(checks.values()):
@@ -196,8 +227,24 @@ def advance(store, job, client_factory=Client, prepare=ai.prepare):
             store.save(job)
     elif job['status'] in ('submitting', 'rendering'):
         status = client.status(job)
+        job['kaggle_status']=status
         if status == 'complete':
             job['manifest'], _ = client.result(job)
+            if config.get('visual_direction') in ('cutout_v1','ai_video_v1'):
+                from .engine import review
+                job['visual_review'] = review.run(job,folder,client,
+                    lambda prompt,images:ai.engine_json(config,getenv,prompt,images))
+                if not review.passed(job['visual_review'],job['manifest']):
+                    job.update(status='needs_visual_review',error='Generated animation needs visual correction; publishing is blocked')
+                    store.save(job)
+                    return
+                if json.loads((folder/'render.json').read_text(encoding='utf-8')).get('qualify_templates'):
+                    job['template_review'],job['template_manifest']=review.templates(job,folder,client,
+                        lambda prompt,images:ai.engine_json(config,getenv,prompt,images))
+                    if not review.passed(job['template_review'],job['template_manifest']):
+                        job.update(status='needs_visual_review',error='Deity/vanara animation templates need correction; publishing is blocked')
+                        store.save(job)
+                        return
             job.update(status='ready', ready_at=utcnow(), error=None)
             for p in config['platforms']:
                 job[p] = {'status': 'not_started'}
@@ -207,8 +254,16 @@ def advance(store, job, client_factory=Client, prepare=ai.prepare):
             store.save(job)
         elif status in ('running', 'queued'):
             job['status'] = 'rendering'
+            if status=='queued':job['error']='Waiting for a free Kaggle GPU; video generation has not started'
+            else:
+                job.setdefault('kaggle_started_at', utcnow())
+                if (job.get('error') or '').startswith('Waiting for a free Kaggle GPU'):job['error']=None
             store.save(job)
-        if job['status'] == 'rendering' and datetime.now(timezone.utc) - datetime.fromisoformat(job['gpu_reserved_at']) > timedelta(hours=24):
+        # Queue time is outside our control and consumes no render budget. Keep checking
+        # the same submitted run; never abandon it or submit a duplicate just for waiting.
+        timeout_start = job.get('kaggle_started_at') or job['gpu_reserved_at']
+        if (job['status'] == 'rendering' and status != 'queued'
+                and datetime.now(timezone.utc) - datetime.fromisoformat(timeout_start) > timedelta(hours=24)):
             job.update(status='needs_attention', error='Kaggle did not finish within 24 hours; inspect the existing job')
             store.save(job)
     elif job['status'] == 'ready':
@@ -228,7 +283,7 @@ def advance(store, job, client_factory=Client, prepare=ai.prepare):
 
 
 ACTIVE = {'queued', 'preparing', 'inputs_uploading', 'inputs_processing', 'submitting', 'rendering',
-          'ready', 'publishing', 'cleaning'}
+          'ready', 'publishing', 'cleaning','benchmark_submitting','benchmark_rendering'}
 
 
 def tick(store):
@@ -246,6 +301,15 @@ def tick(store):
             try:
                 advance(store, job)
             except Exception as exc:
+                if (job['config'].get('visual_direction') in ('cutout_v1','ai_video_v1') and job['status']=='preparing'
+                        and isinstance(exc,ai.TemporaryAIError)):
+                    attempts=job.get('temporary_ai_failures',0)+1
+                    job['temporary_ai_failures']=attempts
+                    if attempts<=3:
+                        job.update(status='queued',error='Temporary AI outage; retrying from saved stages',
+                                   next_poll=time.time()+60*2**(attempts-1))
+                        store.save(job)
+                        continue
                 # Never log exception strings containing credentials or signed URLs.
                 job['error'] = 'Worker check failed (' + type(exc).__name__ + '); inspect setup and saved checkpoint'
                 job['failures'] = job.get('failures', 0) + 1

@@ -1,0 +1,11 @@
+{
+  "id": "hindu-cutout-v1",
+  "prompt": "Professional illustrated 2D Indian mythology cutout animation. Elegant adult proportions, large expressive almond eyes, precise facial features, slender articulated limbs, crisp flat decorative shapes, subtle cel shading, carefully drawn costume borders and appropriate ornaments. Consistent indigo, maroon, ochre and warm gold visual language. No 3D, photorealism, oil painting, preschool pictograms, skeletal stickmen, lettering, captions, watermark or branding.",
+  "palette": ["#272341", "#672f46", "#ba813f", "#f3c857"],
+  "frame": {"width": 1080, "height": 1920, "fps": 24, "duration": 120},
+  "titles": "Two short lines, white lead-in, gold key word and underline; no credits in artwork",
+  "acting": "Fixed character textures, articulated shoulders and elbows, restrained breathing and head motion, reference-conditioned neutral/concern/blink heads",
+  "editing": "Twelve speech-aligned narrative beats, three camera compositions per beat, layered background, foreground parallax and drifting light particles",
+  "quality": "Automatic generated-part checks, at most two repairs per part, source/stage/voice fingerprints, final contact-sheet visual review and fail-closed publishing",
+  "anatomy": "Two-armed humanoid rig and animated serpent prop. Other anatomy must stop for a new reviewed rig rather than silently changing religious iconography."
+}

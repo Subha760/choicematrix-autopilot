@@ -7,7 +7,7 @@ import wave
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
-from autoposter.reels import storytelling, ai, timing, kaggle_worker, commands, http
+from autoposter.reels import storytelling, ai, timing, kaggle_worker, commands, http, reference_visuals, kaggle
 from autoposter.reels.state import Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +26,72 @@ def fixture():
 
 
 class StorytellingTests(unittest.TestCase):
+    def test_completed_placeholder_cannot_pass_as_reference_animation(self):
+        manifest=dict(version=1,file='reel.mp4',bytes=10000,sha256='a'*64,width=1080,height=1920,
+            duration=120.,video_codec='h264',audio_codec='aac')
+        with self.assertRaisesRegex(ValueError,'moving shots'):
+            kaggle.check_manifest(manifest,'reference_v2')
+        manifest.update(keyframe_conditioned=True,looped=False,generated_shots=36)
+        kaggle.check_manifest(manifest,'reference_v2')
+        manifest['looped']=True
+        with self.assertRaisesRegex(ValueError,'moving shots'):
+            kaggle.check_manifest(manifest,'reference_v2')
+
+    def test_reference_visuals_reject_long_loops_missing_keyframes_and_repeated_single_design(self):
+        import struct
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            for i in range(12):
+                (root/f'keyframe-{i:02}.png').write_bytes(b'\x89PNG\r\n\x1a\n'+b'\0\0\0\rIHDR'+struct.pack('>II',720,1280)+bytes([i])*1024)
+            plan=dict(visual_direction='reference_v2', scenes=['A restrained open-palm gesture; close framing.']*36,
+                seed_images=[f'keyframe-{i//3:02}.png' for i in range(36)],
+                timeline=[dict(start=i*120/36,end=(i+1)*120/36) for i in range(36)])
+            reference_visuals.validate(plan,root)
+            self.assertAlmostEqual(sum(kaggle_worker.scene_durations(plan)),120.)
+            bad=copy.deepcopy(plan);bad['seed_images']=['keyframe-00.png']*36
+            with self.assertRaisesRegex(ValueError,'distinct'):reference_visuals.validate(bad,root)
+            bad=copy.deepcopy(plan);bad['timeline'][0]['end']=10
+            with self.assertRaisesRegex(ValueError,'two to six'):reference_visuals.validate(bad,root)
+            bad=copy.deepcopy(plan);bad['seed_images'][0]='../keyframe-00.png'
+            with self.assertRaisesRegex(ValueError,'numbered PNG'):reference_visuals.validate(bad,root)
+            (root/'keyframe-11.png').unlink()
+            with self.assertRaisesRegex(ValueError,'Missing'):reference_visuals.validate(plan,root)
+
+    def test_missing_visual_assets_stop_before_any_new_voice_call(self):
+        config=json.loads((ROOT/'reels.example.json').read_text())
+        config.update(visual_direction='reference_v2',free_api_projects_confirmed=True)
+        with tempfile.TemporaryDirectory() as folder,patch.object(ai,'generate') as generate:
+            with self.assertRaisesRegex(ValueError,'no static fallback'):
+                ai.prepare(config,lambda *a:'test',ROOT,folder)
+            generate.assert_not_called()
+
+    def test_image_conditioning_keeps_character_keyframe_and_covers_the_shot_without_loops(self):
+        frames=kaggle_worker.native_frames(4.)
+        self.assertEqual(frames,97)
+        self.assertGreaterEqual(frames/24,4.)
+        graph=kaggle_worker.workflow(kaggle_worker.SPECS[0],'A hand gesture',760,'proof',frames,'scene01.png',(480,832,0,0))
+        self.assertEqual(graph['7']['inputs']['start_image'],['12',0])
+        self.assertEqual(graph['11']['inputs']['image'],'scene01.png')
+        self.assertEqual(graph['7']['inputs']['length'],97)
+        for duration in (1,7):
+            with self.assertRaises(ValueError):kaggle_worker.native_frames(duration)
+        with self.assertRaises(ValueError):
+            kaggle_worker.workflow(kaggle_worker.SPECS[0],'x',1,'x',97,'../secret.png')
+        with self.assertRaises(ValueError):
+            kaggle_worker.workflow(kaggle_worker.SPECS[1],'x',1,'x',97,'scene01.png')
+
+    def test_whisper_boundary_jitter_preserves_words_but_large_reversals_fail(self):
+        words=[dict(word='कथा',start=float(i),end=float(i)+.8) for i in range(35)]
+        words[12].update(start=10.8,end=12.8)
+        normalized=ai.validate_words(words)
+        self.assertEqual(normalized[12]['start'],11.)
+        self.assertEqual(normalized[12]['end'],12.8)
+        self.assertEqual([w['word'] for w in normalized],[w['word'] for w in words])
+        self.assertEqual(words[12]['start'],10.8)
+        words[12]['start']=10.7
+        with self.assertRaisesRegex(ValueError,'timestamps'):
+            ai.validate_words(words)
+
     def setUp(self):
         self.catalog = storytelling.sources(ROOT)
 
